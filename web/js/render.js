@@ -1,10 +1,11 @@
+import { drawGrassRow, GrassMotion } from "./foliage.js";
 // Draws the world: ground, y-sorted blocks/bushes/characters, pixelfx layers, bullets, overlays.
 import { T, VIEW_W, VIEW_H, CHARS, ELEM, ITEMS, ENEMIES, RS, AFFIXES } from "./data.js";
 import { A, silhouette } from "./assets.js";
-import { WALL, WATER, BUSH, CRATE, BARREL, wallSprite, wallMask, crateSprite, bushSprite, drawSpikes, tileAt, THEMES, LIFT, renderGround, DRAGON_WALL_HP } from "./map.js";
+import { WALL, WATER, BUSH, CRATE, BARREL, wallSprite, wallMask, crateSprite, bushSprite, bushMask, drawSpikes, tileAt, THEMES, LIFT, renderGround, DRAGON_WALL_HP } from "./map.js";
 import { clamp, TAU, dist } from "./util.js";
 import { input } from "./input.js";
-import { hex } from "../pixelfx/core/index.js";
+import { hex, createFrame, painterFor } from "../pixelfx/core/index.js";
 import { icon } from "./icons.js";
 import { drawPet, drawMountedPet, warmMount, mountedHeadHeight, mountedAttackOrigin, mountedAimOrigin, drawPetFields, drawPetAfterimages, petLine } from "./pets.js";
 import { DRAGON_FIREBALL, FOX_RIDE_RANGE } from './petdata.js';
@@ -23,6 +24,31 @@ const H = (c) => {
   return v;
 };
 
+// Bake the same pixel art once per enemy shot type. A barrage no longer
+// turns a handful of small impacts into two full-screen CPU uploads.
+const shots = new Map();
+function shotSprite(r, color) {
+  const key = color * 64 + r;
+  let sprite = shots.get(key);
+  if (sprite) return sprite;
+  const mid = Math.ceil(r + 5), size = mid * 2;
+  const frame = createFrame(size, size), p = painterFor(frame);
+  p.circle(mid, mid, r + 1, H("#2a0a14"));
+  p.circle(mid, mid, r, color);
+  p.circle(mid - 1, mid - 1, Math.max(1, r - 3), H("#ffffff"));
+  p.glow(mid, mid, r + 5, color, 0.35);
+  const bake = pixels => {
+    const c = document.createElement("canvas");
+    c.width = c.height = size;
+    c.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(pixels.buffer), size, size), 0, 0);
+    return c;
+  };
+  sprite = { mid, body: bake(frame.color), light: bake(frame.light) };
+  if (shots.size >= 64) shots.delete(shots.keys().next().value);
+  shots.set(key, sprite);
+  return sprite;
+}
+
 const FONT = "Cubic, 'PingFang SC', 'Microsoft YaHei', sans-serif";
 export class Renderer {
   constructor(canvas, fx) {
@@ -32,6 +58,10 @@ export class Renderer {
     this.fx = fx;
     this.cam = { x: 0, y: 0 };
     this.icons = {};
+    this.shots = [];
+    this.eliteLabels = new Map();
+    this.hpBars = new Map();
+    this.grassTick = 0;
     this.t = 0;
   }
   follow(game, p, dt, snap = false) {
@@ -67,6 +97,15 @@ export class Renderer {
     const cx = Math.round(this.cam.x + sx), cy = Math.round(this.cam.y + sy);
     game.view = { x0: cx - 220, y0: cy - 200, x1: cx + VIEW_W + 220, y1: cy + VIEW_H + 320 }; // (what is on screen, with room for tall art whose feet are below the edge)
     const m = game.map;
+    // Bounded to the current view. Rebuild exposed edges after local or network burns.
+    this.grassTick++;
+    if(this.grassMap!==m) this.grassMotion=new GrassMotion(m);
+    const walking=me && me.moving && !me.dead && !me.downed && !flyingMount(me);
+    this.grassMotion.advance(me,dt,walking);
+    if (this.grassMap!==m || m.groundDirty) {
+      this.grassMap=m;
+      this.grassRows=new Map();
+    }
     // ground (梦境大陆: 16×16-tile canvases drawn on demand instead of one canvas for the whole map)
     if (m.world) {
       if (m.groundDirty) refreshWorldTiles(m), (m.groundDirty = false);
@@ -81,13 +120,38 @@ export class Renderer {
     const tx0 = Math.max(0, Math.floor(cx / T) - 1), tx1 = Math.min(m.W - 1, Math.floor((cx + VIEW_W) / T) + 1);
     const ty0 = Math.max(0, Math.floor(cy / T) - 1), ty1 = Math.min(m.H - 1, Math.floor((cy + VIEW_H + LIFT) / T) + 1);
     const th = THEMES[m.theme];
-    // water shimmer
-    for (let y = ty0; y <= ty1; y++) for (let x = tx0; x <= tx1; x++) if (m.t[y * m.W + x] === WATER) {
-      const X = x * T, Y = y * T, ph = this.t * 2 + x * 1.3 + y * 0.7;
-      g.fillStyle = m.biome ? THEMES[tileTheme(m, y * m.W + x)].waterHi : th.waterHi;
-      g.fillRect(X + 4 + Math.round(Math.sin(ph) * 3), Y + 10, 8, 1);
-      g.fillRect(X + 16 + Math.round(Math.cos(ph * 1.1) * 3), Y + 20, 9, 1);
+    // Sparse, phase-shifted ripples and bubbles leave large stretches of quiet water.
+    g.save();
+    g.lineWidth = 1.2;
+    g.lineCap = "round";
+    for (let y=ty0; y<=ty1; y++) for (let x=tx0; x<=tx1; x++) {
+      if (m.t[y*m.W+x]!==WATER) continue;
+      const hash = Math.imul((x*7789 ^ y*7919) + 123, 0x9e3779b1) >>> 0;
+      if (hash%5 > 1) continue;
+      const phase = (this.t*.42 + hash%397/91) % 2;
+      if (phase > 1) continue;
+      const X=x*T+10+hash%13, Y=y*T+10+(hash>>8&11);
+      g.globalAlpha=.72*Math.sin(phase*TAU/2);
+      g.strokeStyle=m.world ? THEMES[0].waterHi : th.waterHi;
+      g.beginPath();
+      const a=2+phase*7;
+      g.ellipse(X,Y,a,a*.42,0,.12,2.96);
+      g.stroke();
+      g.fillStyle=g.strokeStyle;
+      g.beginPath();
+      g.arc(X+2,Y-5*phase,1.6-phase,0,TAU);
+      g.fill();
     }
+    g.restore();
+    // Destructible props cast short live shadows, so the ground clears with the prop.
+    g.fillStyle = "#15243e44";
+    g.beginPath();
+    for (let y=ty0; y<=ty1; y++) for (let x=tx0; x<=tx1; x++) {
+      const t=m.t[y*m.W+x];
+      if(t===CRATE) g.roundRect(x*T+4,y*T+10,T-2,T-4,4);
+      if(t===BARREL) { g.moveTo(x*T+33,y*T+27); g.ellipse(x*T+19,y*T+27,14,8,0,0,TAU); }
+    }
+    g.fill();
     // live hazard floor: lava glows and bubbles, ice glints
     if (m.hazard === "lava" || m.hazard === "ice" || m.biome) {
       for (let y = ty0; y <= ty1; y++) for (let x = tx0; x <= tx1; x++) if (m.mud[y * m.W + x]) {
@@ -156,10 +220,15 @@ export class Renderer {
     // ground marks: own ring, lock-on reticle, telegraphs
     for (const p of game.players) if (!p.dead) {
       if(flyingMount(p)&&!p.downed){g.fillStyle='rgba(15,30,45,.22)';g.beginPath();g.ellipse(p.x,p.y,30,8,0,0,TAU);g.fill();}
-      this.drawRing(g, p, me);
+      if (tileAt(m,p.x,p.y)!==BUSH || flyingMount(p) || (p!==me && !p.pvpEnemy)) this.drawRing(g, p, me);
     }
     if (me && me.target && !me.target.dead && !me.target.downed) this.drawReticle(g, me.target);
-    for (const e of game.enemies) this.drawTelegraph(g, e);
+    for (const e of game.enemies) {
+      // A leap may land on screen even when the attacker is off screen.
+      if (e.st==="aim" && e.lx>cx-27 && e.lx<cx+VIEW_W+27 && e.ly>cy-12 && e.ly<cy+VIEW_H+12 ||
+          e.st==="charge" && e.x>cx-82 && e.x<cx+VIEW_W+82 && e.y>cy-42 && e.y<cy+VIEW_H+42)
+        this.drawTelegraph(g,e);
+    }
     if (m.world) drawWorldFloor(g, game, me, this.t); // (梦境大陆: boats at the piers, the boarding ring)
 
     // 骑乘 frames are cut and recoloured ahead of the first mount (idle slices)
@@ -179,9 +248,28 @@ export class Renderer {
     for (let y = ty0; y <= ty1; y++) for (let x = tx0; x <= tx1; x++) {
       const t = m.t[y * m.W + x];
       if (t === WALL) list.push({ y: y * T + T, k: 0, x, ty: y });
-      else if (t === BUSH) list.push({ y: y * T + T - 2, k: 1, x, ty: y });
+      else if (t === BUSH) {
+        // Align strips to eight cells, so panning never splits a cached run.
+        const start=y*m.W;
+        let a=x;
+        while(a%8 && m.t[start+a-1]===BUSH) a--;
+        const key=start+a;
+        let row=this.grassRows.get(key);
+        if(!row){
+          const cells=[];
+          for(let j=a;j<m.W && j<(a|7)+1 && m.t[start+j]===BUSH;j++)
+            cells.push(bushSprite(tileTheme(m,start+j),(j*7+y*13)%5,bushMask(m,j,y)));
+          row={x:a*T,y:y*T,cells,index:key};
+          this.grassRows.set(key,row);
+        }
+        row.frame=this.grassTick;
+        list.push({y:y*T+T-2,k:1,o:row});
+        x=a+row.cells.length-1;
+      }
       else if (t === CRATE || t === BARREL) list.push({ y: y * T + T, k: 2, x, ty: y, t });
     }
+    if(this.grassRows.size>96) for(const [key,row] of this.grassRows)
+      if(row.frame!==this.grassTick) this.grassRows.delete(key);
     for (const p of game.players) if (!p.dead&&(!flyingMount(p)||p.downed)) list.push({ y: p.y, k: 3, o: p });
     for (const p of game.players) if (p.pet && !p.mounted && !p.dead && !p.downed) list.push({ y: p.pet.y, k: 10, o: p });
     const vx0 = cx - 96, vx1 = cx + VIEW_W + 96, vy0 = cy - 48, vy1 = cy + VIEW_H + 160; // (off-screen enemies are not drawn: the open world keeps dozens around)
@@ -203,16 +291,7 @@ export class Renderer {
           g.drawImage(wallSprite(wallTheme(m, d.ty * m.W + d.x), wallMask(m, d.x, d.ty),damage),X,Y);
           break;
         }
-        case 1: {
-          const X = d.x * T, Y = d.ty * T;
-          // players hiding inside: the bush goes see-through near them
-          let near = false;
-          for (const p of game.players) if (Math.abs(p.x - X - 16) < 34 && Math.abs(p.y - Y - 16) < 34 && (p === me || p.local)) near = true;
-          g.globalAlpha = near ? 0.55 : 1;
-          g.drawImage(bushSprite(tileTheme(m, d.ty * m.W + d.x), (d.x * 7 + d.ty * 13) % 5), X - 4, Y - 12);
-          g.globalAlpha = 1;
-          break;
-        }
+        case 1: drawGrassRow(g,d.o,this.grassMotion); break;
         case 2: {
           const c = m.crates[d.ty * m.W + d.x];
           const s = crateSprite(d.t === CRATE ? "crate" : "barrel");
@@ -225,7 +304,10 @@ export class Renderer {
           }
           break;
         }
-        case 3: this.drawHero(g, d.o, me, game); break;
+        case 3:
+          if(d.o===me && !flyingMount(me) && tileAt(m,me.x,me.y)===BUSH) this.drawRing(g,me,me);
+          this.drawHero(g, d.o, me, game, dt);
+          break;
         case 4: this.drawEnemy(g, d.o, game); break;
         case 5: this.drawPickup(g, d.o); break;
         case 6: this.drawStation(g, d.o); break;
@@ -237,14 +319,26 @@ export class Renderer {
         case 12: d.o.draw(g, this.t); break;
       }
     }
+    const foot=walking ? Math.floor(me.y/T)*m.W+Math.floor(me.x/T) : -1;
+    this.grassMotion.rustle(g,m.t[foot]===BUSH ? THEMES[tileTheme(m,foot)].grass : null);
     drawPetFields(g,game,this.t,'front');
     // lobbed bullets get a shadow on the ground (drawn already) - lines
     g.setTransform(RS, 0, 0, RS, 0, 0);
     this.fx.drawFront(g);
+    if (this.shotCount) {
+      // Keep enemy fire legible over friendly particles, below beams and riders.
+      const q = this.shots;
+      for (let i=0; i<this.shotCount; i+=3) g.drawImage(q[i].body, q[i+1], q[i+2]);
+      g.globalCompositeOperation = "lighter";
+      g.globalAlpha = this.fx.lightF;
+      for (let i=0; i<this.shotCount; i+=3) g.drawImage(q[i].light, q[i+1], q[i+2]);
+      g.globalAlpha = 1;
+      g.globalCompositeOperation = "source-over";
+    }
     g.translate(-cx, -cy);
     this.drawLines(g, game);
     // Flying riders are the last world sprites, above walls, units and combat FX.
-    for(const p of game.players)if(flyingMount(p)&&!p.dead&&!p.downed)this.drawHero(g,p,me,game);
+    for(const p of game.players)if(flyingMount(p)&&!p.dead&&!p.downed)this.drawHero(g,p,me,game,dt);
     g.setTransform(RS,0,0,RS,0,0);
     this.fx.drawAirShields(g);
     g.translate(-cx,-cy);
@@ -406,12 +500,19 @@ export class Renderer {
     if (p === me) return "#5dff7a";
     return p.pvpEnemy ? "#ff4a5a" : "#4ab8ff";
   }
-  drawHero(g, p, me, game) {
+  drawHero(g, p, me, game, dt=0) {
     const set = A.girls[p.cid];
     if (!set) return;
-    if (p.mounted && p.pet && !p.downed && drawMountedPet(g,p,this.t)) return;
     const inBush = tileAt(game.map, p.x, p.y) === BUSH;
     if (inBush && p !== me && p.pvpEnemy) return;
+    const opacity=this.grassMotion.heroOpacity(p,inBush && !flyingMount(p),dt);
+    if (p.mounted && p.pet && !p.downed) {
+      g.save();
+      g.globalAlpha=opacity;
+      const drawn=drawMountedPet(g,p,this.t);
+      g.restore();
+      if(drawn) return;
+    }
     // pick a view from the facing angle
     const a = p.face, cs = Math.cos(a), sn = Math.sin(a);
     let v = Math.abs(sn) > Math.abs(cs) * 1.25 ? (sn > 0 ? "front" : "back") : cs >= 0 ? "side" : "sideL";
@@ -468,7 +569,7 @@ export class Renderer {
       return;
     }
     const blink = p.invuln > 0 && !p.boat && p.hurtT < 0.5 && p.invuln < 0.9 && Math.floor(this.t * 20) % 2 === 0 && p.dashT <= 0; // (no blinking on the ferry)
-    g.globalAlpha = inBush ? 0.55 : blink ? 0.45 : 1;
+    g.globalAlpha = blink ? opacity*.45 : opacity;
     // procedural animation: bob, sway of hair/skirt rows, stepping legs (rows sliced from the hi-res sprite)
     const t = p.animT, mv = p.moving;
     const bob = half(mv ? -Math.abs(Math.sin(t * 9)) * 2 : Math.sin(t * 2.2) * 0.6);
@@ -697,6 +798,16 @@ export class Renderer {
     const sc = (d.scale || 1) * (d.sprScale || 1) * (e.sizeK || 1); // sizeK: 冰封史莱姆王's split halves
     const fr = poseFr >= 0 ? poseFr : Math.floor(e.anim * s.fps * (e.slowT > 0 ? 0.5 : 1)) % s.n;
     const fade = e.spawnT > 0 ? 1 - e.spawnT / 0.25 : 1;
+    // Most residents are ordinary, unmodified frames. Skip per-actor state
+    // stacks and transforms when the strip already faces the right way.
+    const wiggle = e.st === "wind" || e.st === "charge" || e.st === "boom" ? Math.round(Math.sin(this.t * 60)) : 0;
+    const dx = -s.ox * sc + wiggle, dy = -s.oy * sc;
+    if (fade===1 && !e.elite && !e.boss && !d.mirror && !d.shell && !e.affix && !d.rare &&
+        !(e.flash>0 || e.freezeT>0 || e.st==="boom" || e.burnT>0 || e.slowT>0 || e.vulnT>0) &&
+        (e.face>=0 || d.sprite==="eyeball")) {
+      g.drawImage(s.img,fr*s.w,0,s.w,s.h,Math.round(e.x)+dx,Math.round(e.y-(e.z||0))+dy,s.w*sc,s.h*sc);
+      return;
+    }
     // shadow (fliers' strips include their own)
     g.save();
     g.globalAlpha = fade;
@@ -776,8 +887,6 @@ export class Renderer {
     const z = e.z || 0;
     g.translate(Math.round(e.x), Math.round(e.y - z));
     if (e.face < 0 && d.sprite !== "eyeball") g.scale(-1, 1);
-    const wiggle = e.st === "wind" || e.st === "charge" || e.st === "boom" ? Math.round(Math.sin(this.t * 60)) : 0;
-    const dx = -s.ox * sc + wiggle, dy = -s.oy * sc;
     g.drawImage(s.img, fr * s.w, 0, s.w, s.h, dx, dy, s.w * sc, s.h * sc);
     let ov = null, oa = 0;
     if (e.flash > 0) (ov = s.white), (oa = e.boss ? 0.35 : 0.85);
@@ -810,18 +919,31 @@ export class Renderer {
     const top = e.y - Math.min(s.oy, e.r * 2.6 + 10) - 6 - (e.z || 0);
     // element marks: colored pips (what can react)
     let i = 0;
-    const marks = Object.keys(e.marks || {}).filter((k) => e.marks[k] > (this.gameTime ?? 0));
-    const n = marks.length + (e.bubble > (this.gameTime ?? 0) ? 1 : 0);
+    const now=this.gameTime ?? 0;
+    let n=e.bubble>now ? 1 : 0;
+    for (const k in e.marks) if(e.marks[k]>now) n++;
     let px = e.x - (n * 6) / 2;
-    for (const k of marks) {
+    for (const k in e.marks) if(e.marks[k]>now) {
       g.fillStyle = "#14101c";
       g.fillRect(px + i * 6, top - 9, 5, 5);
       g.fillStyle = ELEM[k].color;
       g.fillRect(px + i * 6 + 1, top - 8, 3, 3);
       i++;
     }
-    const af = e.affix && AFFIXES.find((a) => a.id === e.affix);
-    if (e.elite) this.text(g, af ? `精英·${af.name}` : "精英", e.x, top - 16, af ? af.color : "#ffd84a", 10);
+    if (e.elite) {
+      // A finite set of outlined labels. Avoid stroking CJK text per monster per frame.
+      const af=AFFIXES.find(a=>a.id===e.affix);
+      let label=this.eliteLabels.get(af);
+      if(!label){
+        label=document.createElement("canvas");
+        label.width=160; label.height=40;
+        const ctx=label.getContext("2d");
+        ctx.scale(2,2);
+        this.text(ctx,af ? `精英·${af.name}` : "精英",40,10,af ? af.color : "#ffd84a",10);
+        this.eliteLabels.set(af,label);
+      }
+      g.drawImage(label,Math.round(e.x)-40,Math.round(top-16)-10,80,20);
+    }
     if (e.shieldHp > 0) {
       // 精英词缀·坚盾: a blue barrier bar over the life bar
       const w = 30, x = e.x - w / 2;
@@ -831,13 +953,21 @@ export class Renderer {
       g.fillRect(x, top - 4, Math.round(w * clamp(e.shieldMax ? e.shieldHp / e.shieldMax : 1)), 2);
     }
     if (e.hp >= e.maxHp && !e.elite) return;
-    const w = e.elite ? 30 : 22, x = e.x - w / 2;
-    g.fillStyle = e.elite ? "#ffcf4a" : "#14101c";
-    g.fillRect(x - 1, top - 1, w + 2, 5);
-    g.fillStyle = "#3a1a24";
-    g.fillRect(x, top, w, 3);
-    g.fillStyle = "#ff4a5a";
-    g.fillRect(x, top, Math.round(w * clamp(e.hp / e.maxHp)), 3);
+    const w=e.elite ? 30 : 22, filled=Math.round(w*clamp(e.hp/e.maxHp));
+    let bars=this.hpBars.get(w);
+    if(!bars){
+      bars=document.createElement("canvas");
+      bars.width=w+2; bars.height=(w+1)*5;
+      const ctx=bars.getContext("2d");
+      ctx.fillStyle=e.elite ? "#ffcf4a" : "#14101c";
+      ctx.fillRect(0,0,bars.width,bars.height);
+      for(let n=0;n<=w;n++){
+        ctx.fillStyle="#3a1a24";ctx.fillRect(1,n*5+1,w,3);
+        ctx.fillStyle="#ff4a5a";ctx.fillRect(1,n*5+1,n,3);
+      }
+      this.hpBars.set(w,bars);
+    }
+    g.drawImage(bars,0,filled*5,w+2,5,Math.round(e.x)-w/2-1,Math.round(top)-1,w+2,5);
   }
 
   // ---------------------------------------------------------- zones, pickups, props
@@ -1357,19 +1487,21 @@ export class Renderer {
 
   // ---------------------------------------------------------- bullets & lines
   drawBullets(game, cx, cy) {
-    const P = this.fx.painter("front");
+    this.shotCount = 0;
+    let P;
     for (const b of game.bullets) {
       const x = b.x - 0, y = b.y - (b.z || 0);
       if (b.side === "e") {
         const r = b.r + (b.big ? 1 : 0);
-        const col = b.kind === "fire" ? 0xff8a2a : b.kind === "ghost" ? 0x9ab8ff : b.kind === "volt" ? 0x78d0ff : b.kind === "dream" ? 0xc890ff : 0xff3a6a;
-        const hex = "#" + col.toString(16).padStart(6, "0");
-        P.circle(x, y, r + 1, H("#2a0a14"), 1);
-        P.circle(x, y, r, H(hex), 1);
-        P.circle(x - 1, y - 1, Math.max(1, r - 3), H("#ffffff"), 1);
-        P.glow(x, y, r + 5, H(hex), 0.35);
+        if(x+r+5<cx || x-r-5>cx+VIEW_W || y+r+5<cy || y-r-5>cy+VIEW_H) continue;
+        const hex = b.kind === "fire" ? "#ff8a2a" : b.kind === "ghost" ? "#9ab8ff" : b.kind === "volt" ? "#78d0ff" : b.kind === "dream" ? "#c890ff" : "#ff3a6a";
+        const sprite = shotSprite(r, H(hex));
+        this.shots[this.shotCount++] = sprite;
+        this.shots[this.shotCount++] = Math.round(x - cx) - sprite.mid;
+        this.shots[this.shotCount++] = Math.round(y - cy) - sprite.mid;
         continue;
       }
+      P ??= this.fx.painter("front");
       let el = ELEM[b.elem] || ELEM.water;
       const ang = Math.atan2(b.vy, b.vx), tk = b.kind && b.kind.startsWith("pet_") ? petTint(game.player(b.owner), this.t) : null; // 异色 pet shots
       if (tk && game.player(b.owner)?.pet?.skin) el = b.kind === "pet_dragon" ? { ...el, color: tk("#ff7433"), glow: tk("#ffb448") } : { ...el, color: tk(el.color), glow: tk(el.glow) }; // (a 异色 dragon's trail follows its fireball, not the purple 焰)
