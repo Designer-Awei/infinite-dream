@@ -1,5 +1,5 @@
 // Loads images and prepares the sprite canvases the renderer draws from.
-import { CHAR_ORDER, ELEM, CHARS, SPR_K } from "./data.js";
+import { CHAR_ORDER, ELEM, CHARS } from "./data.js";
 
 export const A = { girls: {}, critters: {}, portraits: {}, pets: null, mounts: {}, npc: null, ready: false };
 
@@ -52,38 +52,70 @@ function bounds(c) {
   return { x0, y0, x1, y1 };
 }
 
+// Each character owns its metadata and images. Adding an actor does not invalidate
+// the browser cache (or the native updater's file hash) of any other character.
+const heroMeta = {};
+function heroURL(cid, key) {
+  const path = 'assets/heroes/' + cid + '/' + key + '.webp';
+  return window.Capacitor?.isNativePlatform?.() ? path : path + '?v=' + heroMeta[cid].hashes[key];
+}
+async function heroImage(cid, key) {
+  const url = heroURL(cid, key);
+  if (window.Capacitor?.isNativePlatform?.()) return img(url);
+  const response = await fetch(url, {cache:'force-cache'});
+  if (!response.ok) throw new Error('load ' + url);
+  const local = URL.createObjectURL(await response.blob());
+  try {
+    const image = await img(local);
+    image.dataset.atlas = url;
+    return image;
+  } finally {
+    URL.revokeObjectURL(local);
+  }
+}
+
+const lobbySheets = new Map();
+export function lobbySheet(id) {
+  if (!lobbySheets.has(id)) lobbySheets.set(id, heroImage(id, "lobby").catch(() => null));
+  return lobbySheets.get(id);
+}
+
 export async function loadAll(progress = () => {}) {
   const base = "assets/";
-  const [gj0, gi0, cj, hj, hi] = await Promise.all([json(base + "girls.json"), img(base + "girls.png"), json(base + "critters/critters.json"),
-    json(base + "girls_hd.json").catch(() => null), img(base + "girls_hd.png").catch(() => null)]);
+  const [cj] = await Promise.all([json(base + "critters/critters.json"), ...CHAR_ORDER.map(async id => {
+    const res = await fetch(base + 'heroes/' + id + '/hero.json', {cache:'no-cache'});
+    if (!res.ok) throw new Error("Missing hero metadata: " + id);
+    heroMeta[id] = await res.json();
+  })]);
   progress(0.3);
-  for (const id of CHAR_ORDER) {
-    // 192px frames (k=2) override a girl's 96px row when girls_hd has her: same world size, twice the detail
-    const hd = hj && hi && hj.frames[id], gj = hd ? hj : gj0, gi = hd ? hi : gi0;
-    const fr = gj.frames[id], views = {};
+  await Promise.all(CHAR_ORDER.map(async id => {
+    const gj = heroMeta[id], gi = await heroImage(id, 'battle');
+    if (gj.cw !== 192 || gj.ch !== 192 || gj.k !== 2) throw new Error("Invalid native hero atlas: " + id);
+    const fr = gj.frames, views = {};
     for (const v of ["front", "back", "side"]) {
       const [x, y, w, h] = fr[v];
       views[v] = crop(gi, x, y, w, h);
       if (v === "side") views.sideL = crop(gi, x, y, w, h, true);
     }
     const b = bounds(views.front);
-    const set = { w: gj.cw, h: gj.ch, foot: b.y1 + 1, top: b.y0, k: gj.k || SPR_K, views, white: {}, tint: {}, clips: {} };
+    const set = { w: gj.cw, h: gj.ch, foot: b.y1 + 1, top: b.y0, k: gj.k, views, white: {}, tint: {}, clips: {} };
     for (const v of ["front", "back", "side", "sideL"]) {
       set.white[v] = silhouette(views[v], "#ffffff");
       set.tint[v] = silhouette(views[v], ELEM[CHARS[id].elem].glow);
     }
     // animation clips (PixelLab frames): idle / run / attack in 3 directions (+ mirrored west)
-    for (const [name, cells] of Object.entries((gj.clips && gj.clips[id]) || {})) {
-      const list = [], flip = [];
+    for (const [name, cells] of Object.entries(gj.clips)) {
+      const list = [], flip = [], mirror = name.endsWith("_e");
       for (const [cx, cy] of cells) {
         list.push(crop(gi, cx, cy, gj.cw, gj.ch));
-        flip.push(crop(gi, cx, cy, gj.cw, gj.ch, true));
+        if (mirror) flip.push(crop(gi, cx, cy, gj.cw, gj.ch, true));
       }
       set.clips[name] = list;
-      set.clips[name + "L"] = flip;
+      // North/south mirrored clips are never consumed. Keep only the west-facing copies.
+      if (mirror) set.clips[name + "L"] = flip;
     }
     A.girls[id] = set;
-  }
+  }));
   progress(0.5);
   const names = Object.keys(cj);
   const imgs = await Promise.all(names.map((n) => img(base + "critters/" + n + ".png")));
@@ -104,9 +136,15 @@ export async function loadAll(progress = () => {}) {
   const [petMeta, petImage] = await Promise.all([json(base + "pets/pets.json"), img(base + "pets/pets.png")]);
   const petImages=await Promise.all((petMeta.pages||[{file:'pets.png'}]).map((page,i)=>i===0?petImage:img(base+'pets/'+page.file)));
   A.pets = { meta: petMeta, image: petImage, images:petImages };
-  await Promise.all(['fox','dragon','phoenix'].map(async id=>{
-    const [meta,image,mask]=await Promise.all([json(base+'pets/'+id+'-mounted.json'),img(base+'pets/'+id+'-mounted.png'),img(base+'pets/'+id+'-mounted-mask.png').catch(()=>null)]);
-    A.mounts[id]={meta,image,mask}; // mask: which pixels of a mounted frame are the pet (异色 recolour)
+  await Promise.all(['fox','dragon','phoenix'].map(async species => {
+    const {actor: first, ...meta} = heroMeta[CHAR_ORDER[0]].mounts[species];
+    const group = A.mounts[species] = {meta:{...meta,actors:{}}, riders:{}};
+    await Promise.all(CHAR_ORDER.map(async cid => {
+      const {actor,...params} = heroMeta[cid].mounts[species];
+      group.meta.actors[cid] = actor;
+      const [image,mask] = await Promise.all([heroImage(cid,species), heroImage(cid,species+'-mask')]);
+      group.riders[cid] = {image,mask,meta:{...params,actors:{[cid]:actor}}};
+    }));
   }));
   // event visitors (梦境航线): one row of idle frames each
   try {

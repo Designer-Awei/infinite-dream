@@ -44,7 +44,7 @@ export function clearRun() {
 export function restoreRun(app, d) {
   const g = app.game, p = app.me;
   Object.assign(g, JSON.parse(JSON.stringify(d.game)));
-  Object.assign(p, JSON.parse(JSON.stringify(d.player)));
+  Object.assign(p, JSON.parse(JSON.stringify(pick(d.player, P_KEYS))));
   app.riftLoot = d.riftLoot || null;
   app.petGranted = d.petGranted || 0;
   const idx = g.roomIdx;

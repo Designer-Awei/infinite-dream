@@ -104,6 +104,14 @@ export const CHARS = {
     passive: "泡泡附着：再次命中附着目标触发泡泡爆裂",
     lore: "亲切活泼，善于发现队友的需要，是队伍中的日常补给担当。",
   },
+  qwen: {
+    name: "九千问", short: "九千问", title: "开源传奇", role: "回旋射手 / 分路合击", elem: "ink", color: "#868aff",
+    hp: 5, shield: 4, speed: 115,
+    atk: { name: "问路回锋", dmg: 4, rate: 2.4, spd: 310, range: 220, size: 6, desc: "掷出贯穿敌人的月刃，走位可改变回刃路线。" },
+    skill: { name: "一扇百解", cd: 7, desc: "扇开前方敌弹，击伤并减速扇形内的敌人。" },
+    ult: { name: "万答登峰", need: 220, desc: "六把小扇分头锁敌，合成大扇追击生命最高的敌人，重创周围敌群。" },
+    lore: "她把解法写在扇上，留半面给后来人。",
+  },
   glm: {
     name: "吉拉姆", short: "吉拉姆", title: "玄墨学者", role: "阵法师 / 控制法师", elem: "ink", color: "#7b6cff",
     hp: 5, shield: 5, speed: 108,
@@ -114,15 +122,16 @@ export const CHARS = {
     lore: "沉静、条理清晰，习惯先观察并记笔记，再选择行动。",
   },
 };
-export const CHAR_ORDER = ["deepseek", "gpt", "grok", "claude", "doubao", "glm"];
+export const CHAR_ORDER = ["deepseek", "gpt", "grok", "claude", "doubao", "glm", "qwen"];
 export const START_CHARS = ["deepseek", "gpt"];
 
 // unlock conditions (checked against meta stats)
 export const UNLOCKS = {
+  qwen: { text: "用 20 积攒点兑换", exchange: true, need: 20 },
   grok: { text: "累计击败 120 个敌人", stat: "kills", need: 120 },
   doubao: { text: "累计抽卡 10 次", stat: "pulls", need: 10 },
   claude: { text: "累计触发 40 次元素反应", stat: "reactions", need: 40 },
-  glm: { text: "击败首领【幻觉之眼】", stat: "bossKills", need: 1 },
+  glm: { text: "击败首领【幻觉之眼】", stat: "bossKills", need: 1, map: "grass" },
 };
 
 // ---------------------------------------------------------------- enemies
@@ -477,6 +486,7 @@ export const START_TOKENS = 300;
 
 /** 梦核 (from 梦境工坊): each girl's ult gets stronger in its own way */
 export const CORE_FX = {
+  qwen: "合扇二连击",
   deepseek: "大招持续 8 秒、范围更大",
   gpt: "大招持续 9 秒、冲击更广",
   grok: "大招散射收束、副弹更痛",
@@ -486,6 +496,7 @@ export const CORE_FX = {
 };
 /** the same, with the numbers (character detail) */
 export const CORE_DETAIL = {
+  qwen: "合扇更强、范围更广，落下后再次锁敌追击。",
   deepseek: "鲸落潮域持续 5 → 8 秒，范围半径 72 → 90。",
   gpt: "白龙觉醒持续 6 → 9 秒，击退冲击半径 90 → 130。",
   grok: "大招期间两侧副弹从大角度散射收拢到准星附近，伤害 50% → 80%。",
