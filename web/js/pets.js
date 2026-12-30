@@ -1,6 +1,6 @@
 // Host-authoritative companions; clients render plain snapshot state.
 import { PETS, validPet, FOX_RIDE_RANGE, PHOENIX_STORM_RADIUS, DRAGON_FIREBALL, DRAGON_TORNADO } from './petdata.js';
-import { PET_SKINS, skinnedFrame, skinnedMountFrame, drawAura, warmMountCell, skinnedCell, petTint, skinPalette } from './petskins.js';
+import { PET_SKINS, skinnedFrame, skinnedMountFrame, skinnedMountOverlay, drawAura, warmMountCell, skinnedCell, petTint, skinPalette } from './petskins.js';
 // pixelfx fire-breath / fire-tornado's own palette, recoloured for a 异色 dragon
 export const PET_FIRE_PAL=["#4a1712","#8a1f17","#c9281f","#f2561d","#ff8a2a","#ffc23d","#ffe26b","#fff3a6","#ffffff"];
 import { A } from './assets.js';
@@ -333,7 +333,7 @@ export function drawPet(ctx,player,time,ride=false) {
   ctx.translate(0,-flightLift(player));
   const cw=actor.cw||assets.meta.cw,ch=actor.ch||assets.meta.ch,anchor=actor.anchor||[cw/2,ch-8];
   ctx.imageSmoothingEnabled=!!actor.native_resolution;if(actor.native_resolution)ctx.imageSmoothingQuality='high';const img=assets.images?.[actor.page||0]||assets.image,skin=q.skin&&PET_SKINS[q.skin];
-  if(skin){const cell=skinnedFrame(q.skin,img,pos[0],pos[1],cw,ch,time);ctx.drawImage(cell,-anchor[0]*scale,-anchor[1]*scale,cw*scale,ch*scale);if(skin.aura)drawAura(ctx,skin.aura,cell,anchor,scale,time);} // 换皮：代码改色 + 代码光环
+  if(skin){const cell=skinnedFrame(q.skin,img,pos[0],pos[1],cw,ch,time,q.id);ctx.drawImage(cell,-anchor[0]*scale,-anchor[1]*scale,cw*scale,ch*scale);if(skin.aura)drawAura(ctx,skin.aura,cell,anchor,scale,time);} // 换皮：代码改色 + 代码光环
   else ctx.drawImage(img,pos[0],pos[1],cw,ch,-anchor[0]*scale,-anchor[1]*scale,cw*scale,ch*scale);ctx.restore();
 }
 // Each sheet already contains only this rider. Warm the skin in small idle
@@ -355,7 +355,7 @@ export function warmMount(player){
     const step=()=>{
       try {
         const end=performance.now()+5;
-        do { const [x,y]=cells[i++]; warmMountCell(skin,image,mask,x,y,meta.cw,meta.ch); }
+        do { const [x,y]=cells[i++]; warmMountCell(skin,image,mask,x,y,meta.cw,meta.ch,q.id); }
         while(i<cells.length&&performance.now()<end);
         if(i<cells.length)idle(step);
         else { warmed.add(skin); pending.delete(skin); resolve(); }
@@ -380,7 +380,7 @@ export async function warmWorldPetFrames(actors) {
     for(const [x,y] of [...(clips.idle_e||[]),...(clips.move_e||[])]){
       const key=`${q.skin}|${img.src||img.width}|${x}|${y}`;
       if(seen.has(key))continue;
-      seen.add(key);jobs.push(()=>skinnedCell(q.skin,img,x,y,cw,ch));
+      seen.add(key);jobs.push(()=>skinnedCell(q.skin,img,x,y,cw,ch,q.id));
     }
   }
   for(let i=0;i<jobs.length;){
@@ -397,8 +397,26 @@ export function drawMountedPet(ctx,player,time,shadow=true) {
   if(shadow){ctx.fillStyle='rgba(15,12,28,.28)';ctx.beginPath();ctx.ellipse(0,0,30,9,0,0,Math.PI*2);ctx.fill();}
   const skin=q.skin&&PET_SKINS[q.skin];
   const {image:img,mask}=mount,[sx,sy]=pos;
-  if(skin&&mask){const cell=skinnedMountFrame(q.skin,img,mask,sx,sy,cw,ch,time);ctx.drawImage(cell,-anchor[0]*scale,-anchor[1]*scale,cw*scale,ch*scale);if(skin.aura)drawAura(ctx,skin.aura,cell,anchor,scale,time);} // 异色骑乘：只改宠物像素（蒙版区分人物与宠物）
-  else ctx.drawImage(img,sx,sy,cw,ch,-anchor[0]*scale,-anchor[1]*scale,cw*scale,ch*scale);ctx.restore();return true;
+  const dx=-anchor[0]*scale,dy=-anchor[1]*scale,dw=cw*scale,dh=ch*scale;
+  const base=()=>ctx.drawImage(img,sx,sy,cw,ch,dx,dy,dw,dh);
+  if(skin&&mask){
+    // Opaque flow rides always draw their real atlas cell first. A temporary
+    // rainbow buffer may fail on a memory-constrained WebView without erasing
+    // the whole rider. Avoid the previous extra combined scratch-canvas pass.
+    const overlayOnly=!!skin.flow&&ctx.globalAlpha===1;
+    if(overlayOnly)base();
+    let cell=null;
+    try{
+      cell=(overlayOnly?skinnedMountOverlay:skinnedMountFrame)(q.skin,img,mask,sx,sy,cw,ch,time,q.id);
+      if(cell)ctx.drawImage(cell,dx,dy,dw,dh);
+    }catch(err){
+      // The source image is still valid even when an optional recolour fails.
+      cell=null;
+    }
+    if(!cell&&!overlayOnly)base();
+    if(cell&&skin.aura)drawAura(ctx,skin.aura,cell,anchor,scale,time);
+  }else base();
+  ctx.restore();return true;
 }
 // Clients only interpolate the host's companion state; damage and AI never run twice.
 export function animateClientPets(game,dt) {
