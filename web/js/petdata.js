@@ -11,6 +11,7 @@ export const PETS = {
 export const PET_ORDER = Object.keys(PETS);
 export const PET_STAGES = ["幼年", "成长", "终极"];
 export const PET_EVOLVE = { 2: { xp: 300, stars: 40 }, 3: { xp: 1200, stars: 120 } };
+export const PET_CAPACITY = 27;
 export const PET_MAX_XP = 1200;
 export const PET_COST = { UR: 10 };
 export const eggCount = (st) => Object.values(st.eggs || {}).reduce((a, n) => a + n, 0);
@@ -204,10 +205,18 @@ export function validPet(value) {
   }
   return { id: value.id, stage, skin: skinOk(value.id, value.skin), tr };
 }
+// Both manual releases and legacy warehouse migration use the same payout.
+export const releaseXP = p => QUALITY[petQuality(p)].xp + Math.floor((p.xp || 0) * RELEASE_KEEP);
+function retentionOrder(equipped) {
+  const color = p => isRainbow(p) ? 2 : p.skin ? 1 : 0;
+  return (a,b) => color(b)-color(a) || b.q-a.q || b.stage-a.stage || b.xp-a.xp ||
+    petScore(b)-petScore(a) || Number(b.lock)-Number(a.lock) ||
+    Number(b.uid===equipped)-Number(a.uid===equipped) || (a.uid < b.uid ? -1 : a.uid > b.uid ? 1 : 0);
+}
 /** the save's pets: { v: 2, list, equipped (uid), eggs, pool (养成经验池), dex }. An old save ({ owned: { kind: { stage, xp } } })
  *  becomes one pet per kind whose uid is the kind's id, so an old equipped kind stays equipped. `owned` (not saved) is a
  *  per-kind view — the equipped pet of that kind, else the most grown — for code that only knows kinds. */
-export function normalizePets(value) {
+export function normalizePets(value, onTrim) {
   const list = [], seen = new Set();
   if (Array.isArray(value?.list)) {
     for (const v of value.list) {
@@ -244,7 +253,18 @@ export function normalizePets(value) {
     legend: Math.max(clampInt(sv.legend, 0, 999999), list.filter((p) => p.q >= 4).length),
     rbKinds: [...new Set([...(Array.isArray(sv.rbKinds) ? sv.rbKinds.filter((id) => PET_ORDER.includes(id)) : []), ...list.filter((p) => p.q === 5).map((p) => p.id)])],
   };
-  const out = { v: 2, list, equipped, eggs, items, pool: clampInt(value?.pool, 0, 999999), rb: clampInt(value?.rb, 0, 99999), dex, slots, dexClaim, stats };
+  const out = { v: 2, list, equipped, eggs, items, pool: clampInt(value?.pool, 0, Number.MAX_SAFE_INTEGER), rb: clampInt(value?.rb, 0, 99999), dex, slots, dexClaim, stats };
+  // Derive the dex and lifetime counters before trimming. Keep original order
+  // among survivors and credit only UIDs removed from this snapshot.
+  if (list.length > PET_CAPACITY) {
+    const sorted = [...list].sort(retentionOrder(equipped));
+    const removed = sorted.slice(PET_CAPACITY);
+    const ids = new Set(removed.map(p=>p.uid));
+    out.list = list.filter(p=>!ids.has(p.uid));
+    if (ids.has(equipped)) out.equipped = null;
+    for (const p of removed) out.pool = Math.min(Number.MAX_SAFE_INTEGER,out.pool + releaseXP(p));
+    onTrim?.(ids);
+  }
   Object.defineProperty(out, "owned", {
     enumerable: false,
     get() {

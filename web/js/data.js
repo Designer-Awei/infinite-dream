@@ -123,6 +123,10 @@ export const CHARS = {
   },
 };
 export const CHAR_ORDER = ["deepseek", "gpt", "grok", "claude", "doubao", "glm", "qwen"];
+export function playableHero(id) {
+  const c = CHARS[id];
+  return !!(CHAR_ORDER.includes(id) && c?.atk && c.skill && c.ult && c.playable !== false);
+}
 export const START_CHARS = ["deepseek", "gpt"];
 
 // unlock conditions (checked against meta stats)

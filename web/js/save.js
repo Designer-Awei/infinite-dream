@@ -4,6 +4,7 @@ import { START_CHARS, START_TOKENS, UNLOCKS, GACHA, CHAR_ORDER, LOADOUT_SLOTS } 
 import { progressFromXP, MAX_CHARACTER_XP } from "./progression.js";
 import { collectionBonuses } from "./collection.js";
 import { normalizePets, equippedPet } from "./petdata.js";
+import { SAVE_MODULES } from "./savemodules.js";
 import { saveManager } from "./savemanager.js";
 
 export const PLAYER_NAME_MAX = 8;
@@ -27,14 +28,32 @@ const fresh = () => ({
 });
 
 let mem = null;
+const serialize = () => JSON.stringify(mem);
 export function load() {
   if (mem) return mem;
   try {
     const s = JSON.parse(localStorage.getItem(KEY) || "null");
     mem = Object.assign(fresh(), s || {});
+    // Preview-only transfer metadata is no longer interpreted. Known progress is unaffected.
+    delete mem.__transferExtras;
     mem.stats = Object.assign(fresh().stats, (s && s.stats) || {});
   } catch {
     mem = fresh();
+  }
+  let retired;
+  mem.pets = normalizePets(mem.pets, ids=>{ retired=ids; });
+  if (retired) {
+    // UIDs and credit are one atomic main-key update. Only then remove
+    // dispatches. The home loader also ignores pets absent after an interruption.
+    try {
+      saveManager.write(KEY,serialize());
+      const homeKey = SAVE_MODULES.find(m=>m.id==="home").key;
+      const h = JSON.parse(localStorage.getItem(homeKey) || "null");
+      if (h?.v===1 && h.slots?.some(s=>retired.has(s.uid))) {
+        h.slots = h.slots.filter(s=>!retired.has(s.uid));
+        saveManager.write(homeKey,JSON.stringify(h));
+      }
+    } catch (err) { console.warn("宠物仓库未完成保存",err.code); }
   }
   // first time with loadouts: put the SSR talents the player already owns on every page (they used to be always on)
   if (!mem.loadout) {
@@ -58,12 +77,11 @@ export function load() {
     mem.name = "玩家" + Math.floor(1000 + Math.random() * 9000);
     save();
   }
-  mem.pets = normalizePets(mem.pets);
   return mem;
 }
 export function save() {
   try {
-    localStorage.setItem(KEY, JSON.stringify(mem));
+    localStorage.setItem(KEY, serialize());
   } catch {}
 }
 export const characterProgress = cid => progressFromXP(load().characterXP?.[cid]);
@@ -213,7 +231,8 @@ export function importSave(code) {
 }
 saveManager.connect({
   flush: () => {
-    const text = JSON.stringify(load());
+    load();
+    const text = serialize();
     localStorage.setItem(KEY, text);
     if (localStorage.getItem(KEY) !== text) throw new Error('主存档保存后回读失败');
   },
