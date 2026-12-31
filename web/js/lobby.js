@@ -194,11 +194,11 @@ export function showLobby() {
     }
     tiles.appendChild(t);
   };
-  tile("🎰", "扭蛋机", "t-gacha", () => showGacha(), pullBadge(), "抽天赋卡");
+  tile('<img src="assets/ui/gacha-slot.png" alt="">', "扭蛋机", "t-gacha", () => showGacha(), pullBadge(), "抽天赋卡");
   const msh = mineState(), shovels = msh.shovels.cu + msh.shovels.ag + msh.shovels.au + (msh.freePend || 0);
   tile('<img src="assets/ui/mine-pick.png" alt="">', "梦境矿场", "t-mine", () => import("./mineui.js").then((M) => M.showMineHub()), shovels || "", "搜 · 打 · 撤");
   if (available(m,"mine") && claimable()) q(".t-mine", s).insertAdjacentHTML("beforeend", `<i class="rdot" title="有可领取的每日委托"></i>`);
-  tile("👥", "联机模式", "t-net", () => showNet());
+  tile('<img src="assets/ui/multiplayer.png" alt="">', "联机模式", "t-net", () => showNet());
   q(".help-btn", s).onclick = () => (sfx("click"), showHelp());
   q(".codex-btn", s).onclick = () => (sfx("click"), import("./codex.js").then((C) => C.showCodex()));
   const play = q(".lb-play", s);
@@ -548,7 +548,7 @@ function renderHero(s, id, swap) {
     const isl = q(".lb-island", s);
     isl.innerHTML = "";
     isl.appendChild(islandCanvas(e.color));
-    mountChest(isl,s._chestClaimed);
+    mountChest(q(".lb-playrow",s),s._chestClaimed);
     isl.classList.toggle("eternal",titleState().eq==="eternal");
     q(".lb-name", s).innerHTML = `<span class="${(load().cores || {})[id] ? "core-name" : ""}">${c.short}</span><small>${c.title}</small>`;
   };
@@ -579,7 +579,7 @@ function renderHero(s, id, swap) {
   info.classList.add("refresh");
   info.innerHTML = `
     <div class="li-head"><div class="li-nrow"><div class="li-name outline${core ? " core-name" : ""}"${core ? ` title="梦核：${CORE_FX[id]}"` : ""}>${c.name}</div><span class="li-level o1">Lv.${xp.level}${xp.maxed ? '<i class="level-star" aria-label="满级" title="满级"></i>' : ""}</span><button class="li-kit" title="天赋装配">${loadoutOf(id).map((t) => `<i class="ks${t ? " on" : ""}">${t ? `<img src="${iconURL(t, 1)}" alt="">` : "+"}</i>`).join("")}<span class="o1">天赋</span></button></div><div class="li-title o1"><span>「${c.title}」</span><div class="li-xp" role="progressbar" aria-label="角色经验" aria-valuemin="0" aria-valuemax="${xp.maxed ? 1 : xp.need}" aria-valuenow="${xp.maxed ? 1 : xp.current}" title="${xp.maxed ? "已满级" : `${xp.current} / ${xp.need}`}" ><i style="width:${xp.fraction * 100}%"></i><span class="li-xp-text o1" aria-hidden="true">${xp.maxed ? "已满级" : `${xp.current}/${xp.need}`}</span></div></div>
-      <div class="li-chips o1"><span class="chip el-chip" style="background:${e.color}"><img src="${iconURL("elem_" + c.elem, 1)}" alt="">${e.name}元素</span><span class="chip role">${c.role}</span><button class="li-more">详情</button></div></div>
+      <div class="li-chips o1"><span class="chip el-chip" style="background:${e.color}"><img src="${iconURL("elem_" + c.elem, 1)}" alt="">${e.name}元素</span><span class="chip role">${c.lobbyRole || c.role.split("/").pop().trim()}</span><button class="li-more">详情</button></div></div>
     <div class="li-bars o1">
       ${bar("生命", c.hp, 7, "linear-gradient(90deg,#ff8a9a,#ff3a5a)")}
       ${bar("护盾", c.shield, 6, "linear-gradient(90deg,#e0ecff,#8aa8ff)")}
