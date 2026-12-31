@@ -9,4 +9,4 @@ Agent 先读 AGENTS.md，按需查询日志，避免整篇载入历史。
 
 本地源码在 web/；npm run build 构建到 dist/ 并更新 docs/ 网站文件，保留 docs/references/ 和 docs/rules/。
 
-- [当前主线与养成](docs/references/MAINLINE_P0.md) · [Git 提交说明及微信对齐规范](docs/rules/RELEASE_HANDOFF.md) · [本次版本详单](docs/references/releases/2026-12-31-mainline-70.md)
+- [当前主线与养成](docs/references/MAINLINE_P0.md) · [Git 提交说明及微信对齐规范](docs/rules/RELEASE_HANDOFF.md) · [七区主线大版本详单](docs/references/releases/2026-12-31-mainline-70.md) · [宝箱入口小版本详单](docs/references/releases/2026-12-31-chest-gate.md)
