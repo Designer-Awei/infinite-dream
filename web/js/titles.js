@@ -1,6 +1,7 @@
 // 称号系统: titles earned from 冒险 / 矿场 / 宠物 / 噩梦契约 milestones. One can be worn: it shows over the girl's head
 // in every run (also to the other players online, it travels in the kit) and grants its own small effect in PVE.
 // Every title is drawn from one rarity template (frame colours + motion), so a new title is only a line in TITLES.
+import { mastered, guardPercent } from "./campaign.js";
 import { load, save, mineState } from "./save.js";
 import { petState, dexCount } from "./petsave.js";
 import { PET_ORDER, DEX_TOTAL } from "./petdata.js";
@@ -17,7 +18,7 @@ export const TITLE_RARITY = {
 export const TITLE_TABS = [["adv", "冒险"], ["mine", "矿场"], ["pet", "宠物"], ["world", "大陆"], ["shop", "兑换"]];
 
 const st = () => load().stats || {};
-const maxPact = () => Math.max(0, ...Object.values(load().pactBest || {}));
+const hasNightmare = () => mastered(load())>0 || (load().pactBest?.endless||0)>=19;
 // id: { name, r: rarity key, tab, how (unlock text), prog() -> [have, need], fx: effect keys, fxText }
 //   optional col / bg override the rarity's colours, still: true keeps the frame from colour-cycling (流彩 otherwise does)
 // effect keys (PVE only, see applyTitle): coin0 start coins, dmg, boss (vs bosses), react (reaction dmg), dash (dodge
@@ -29,8 +30,9 @@ export const TITLES = {
   boss_hunter: { name: "首领猎手", r: "e", tab: "adv", how: "累计击败首领 30 次", prog: () => [st().bossKills || 0, 30], fx: { boss: 0.1 }, fxText: "对首领伤害 +10%" },
   reactor: { name: "元素指挥家", r: "e", tab: "adv", how: "累计触发元素反应 2000 次", prog: () => [st().reactions || 0, 2000], fx: { react: 0.15 }, fxText: "元素反应伤害 +15%" },
   phantom: { name: "幻影舞者", r: "l", tab: "adv", how: "累计完美闪避 100 次", prog: () => [st().perfect || 0, 100], fx: { dash: 0.2, pd: 1 }, fxText: "冷却-20%，完美闪避+1秒" },
-  walker: { name: "回廊行者", r: "l", tab: "adv", how: "无尽回廊打到第 30 层", prog: () => [st().endlessBest || 0, 30], fx: { shield: 1 }, fxText: "护盾上限 +1" },
-  nightmare: { name: "噩梦主宰", r: "x", col: "#ff4a4a", bg: "#3a0a12", still: true, tab: "adv", how: "以噩梦契约 19 级通关", prog: () => [maxPact(), 19], fx: { guard: 0.15 }, fxText: "受到攻击时 15% 概率完全抵消" },
+  walker: { name: "梦境行者", r: "l", tab: "adv", how: "主线通关第 30 关", prog: () => [load().story?.high || 0, 30], fx: { shield: 1 }, fxText: "护盾上限 +1" },
+  nightmare: { name: "噩梦主宰", r: "x", col: "#ff4a4a", bg: "#3a0a12", still: true, tab: "adv", how: "任一场景噩梦第 10 关通关", prog: () => [Number(hasNightmare()), 1], fx: { guard: 0.15 }, get fxText(){return "受击抵消 "+guardPercent(load())+"%"+(mastered(load())>=6?" · 效果已满":" · 每区 +3%，最高 30%");} },
+  eternal: { name:"永夜行者", r:"x", tab:"adv", how:"七个场景的噩梦第 10 关全部通关", prog:()=>[mastered(load()),7], fx:{}, fxText:"强者，无需多言", col:"#ffe8ff", bg:"#25183c" },
   digger: { name: "见习矿工", r: "c", tab: "mine", how: "梦境矿场下潜 10 次", prog: () => [mineState().dives || 0, 10], fx: { mag: 0.15 }, fxText: "拾取范围 +15%" },
   prospector: { name: "深渊勘探者", r: "r", tab: "mine", how: "矿场最深到达 30 米", prog: () => [mineState().best || 0, 30], fx: { speed: 0.05 }, fxText: "移速 +5%" },
   contractor: { name: "委托达人", r: "e", tab: "mine", how: "完成每日委托 30 个", prog: () => [mineState().questsDone || 0, 30], fx: { coin: 0.15 }, fxText: "局内金币 +15%" },
@@ -45,8 +47,8 @@ export const TITLES = {
   // 梦境大陆 titles: granted by world.js (exploration milestones, the camp workshop)
   world_explorer: { name: "大陆探险家", r: "e", tab: "world", how: "梦境大陆探索度达到 50%", prog: () => [0, 1], fx: { speed: 0.04 }, fxText: "移速 +4%" },
   world_cartographer: { name: "大陆制图师", r: "l", tab: "world", how: "梦境大陆探索度达到 100%", prog: () => [0, 1], fx: { speed: 0.05, mag: 0.2 }, fxText: "移速 +5%，拾取范围 +20%" },
-  world_walker: { name: "大陆旅者", r: "l", tab: "world", how: "梦境大陆营地工坊兑换（四种材料各 20）", prog: () => [0, 1], fx: { dmg: 0.05 }, fxText: "伤害 +5%" },
-  world_frontier: { name: "秘境开拓者", r: "l", tab: "world", how: "梦境大陆营地工坊兑换（遗晶、影菇、云羽各 20）", prog: () => [0, 1], fx: { dmg: 0.03, speed: 0.03 }, fxText: "伤害 +3%，移速 +3%" },
+  world_walker: { name: "大陆旅者", r: "l", tab: "world", how: "营地工坊兑换（四种材料各 60）", prog: () => [0, 1], fx: { dmg: 0.05 }, fxText: "伤害 +5%" },
+  world_frontier: { name: "秘境开拓者", r: "l", tab: "world", how: "营地工坊兑换（遗晶、影菇、云羽各 80）", prog: () => [0, 1], fx: { dmg: 0.03, speed: 0.03 }, fxText: "伤害 +3%，移速 +3%" },
   stash_king: { name: "积攒之王", r: "x", tab: "shop", stash: 50, how: "扭蛋机「积攒」兑换 50 点", prog: () => [0, 1], fx: { dmg: 0.08, crit: 0.05 }, fxText: "伤害 +8%，暴击率 +5%" },
 };
 export const TITLE_ORDER = Object.keys(TITLES);
@@ -104,7 +106,7 @@ export function titleHTML(id, extra = "") {
   // 传说 / 流彩: a hexagonal tag (pointed ends) built from three stacked layers — black ring, frame colour, fill — so the
   // points share the plate's outline at every size
   const hex = T.r === "l" || T.r === "x";
-  return `<span class="ttl t-${T.r}${hex ? " hex" : ""}${T.still || T.r === "x" ? " still" : ""} ${extra}" data-r="${T.r}"${own}>${hex ? `<i class="tt-hx"></i>` : ""}<i class="tt-sh"></i><b>${T.name}</b></span>`;
+  return `<span class="ttl ${id==="eternal"?"eternal":""} t-${T.r}${hex ? " hex" : ""}${T.still || T.r === "x" ? " still" : ""} ${extra}" data-r="${T.r}"${own}>${hex ? `<i class="tt-hx"></i>` : ""}<i class="tt-sh"></i><b>${T.name}</b></span>`;
 }
 
 /** apply the worn title's effect to a new player (PVE only; the plate is shown in every mode) */
@@ -114,6 +116,7 @@ export function applyTitle(p, id, pve) {
   p.tfx = {};
   if (!T || !pve) return;
   const f = (p.tfx = { ...T.fx });
+  if(id==="nightmare") f.guard=Math.max(15,Math.min(30,p.kit?.guard || 15))/100;
   if (f.coin0) p.coins += f.coin0;
   if (f.dmg) p.st.dmg *= 1 + f.dmg;
   if (f.coin) p.st.coin *= 1 + f.coin;
@@ -124,14 +127,40 @@ export function applyTitle(p, id, pve) {
   if (f.shield) (p.maxShield += f.shield), (p.shield += f.shield);
 }
 
+// Text metrics are in logical canvas pixels and independent of canvas DPR.
+// Do not cache fallback metrics during font loading; clear after any font-set
+// transition so the pixel font cannot inherit stale fallback widths.
+const plateWidths = new Map();
+let fontStamp = 0;
+const plateFonts = typeof document === "undefined" ? null : document.fonts;
+const resetPlateWidths = () => { plateWidths.clear(); fontStamp++; };
+for (const event of ["loading", "loadingdone", "loadingerror"]) plateFonts?.addEventListener?.(event, resetPlateWidths);
+export const titleFontStamp = () => fontStamp;
+function plateWidth(g, name) {
+  const cached = plateWidths.get(name);
+  if (cached !== undefined && plateFonts?.status === "loaded") return cached;
+  const w = Math.ceil(g.measureText(name).width) + 10;
+  if (plateFonts?.status === "loaded") plateWidths.set(name, w);
+  return w;
+}
 /** draw the plate on the game canvas, centred at (x, y): the same rarity template as the HTML one */
+export function halo(g,x,y,t) {
+  g.save();
+  g.translate(x,y+2);g.scale(1,.36);g.lineWidth=2.5;
+  for(let i=0;i<12;i++){
+    const a=t*1.2+i*Math.PI/6;
+    g.strokeStyle="hsla("+(30*i+t*40)+",96%,70%,.84)";
+    g.beginPath();g.arc(0,0,24+Math.sin(3*t+i)*1.5,a,a+.46);g.stroke();
+  }
+  g.restore();
+}
 export function drawTitlePlate(g, id, x, y, t) {
   const T = TITLES[id];
   if (!T) return;
   const R = TITLE_RARITY[T.r];
   g.save();
   g.font = "10px Cubic, 'PingFang SC', sans-serif";
-  const w = Math.ceil(g.measureText(T.name).width) + 10, h = 13, x0 = Math.round(x - w / 2), y0 = Math.round(y - h / 2);
+  const w = plateWidth(g, T.name), h = 13, x0 = Math.round(x - w / 2), y0 = Math.round(y - h / 2);
   let col = T.col || R.col;
   // (the top tier used to cycle colours here; it is a fixed red now)
   if (T.r === "l" || T.r === "x") {
@@ -143,7 +172,12 @@ export function drawTitlePlate(g, id, x, y, t) {
       g.closePath(); g.fill();
     };
     g.fillStyle = "#0c0814"; hexp(1.5, 5);
-    g.fillStyle = col; hexp(0, 5);
+    if(id==="eternal"){
+      const grad=g.createLinearGradient(x0,y0,x0+w,y0+h);
+      for(let i=0;i<=6;i++)grad.addColorStop(i/6,"hsl("+((t*80+i*60)%360)+",95%,70%)");
+      g.fillStyle=grad;
+    } else g.fillStyle = col;
+    hexp(0, 5);
     g.fillStyle = T.bg || R.bg; hexp(-1, 5);
   } else {
     g.fillStyle = "#0c0814";

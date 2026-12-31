@@ -1,5 +1,6 @@
 // Add a store here to include it in transfer, without coupling gameplay modules to each other.
 import {fail,isObject,safeData,SAVE_VERSION} from './saveformat.js';
+import {MAP_ORDER} from './data.js';
 export const SAVE_MODULES=Object.freeze([
   {id:'main',key:'ai-girls-dungeon-v1',version:1,name:'角色与资产'},
   {id:'world',key:'ai-girls-dungeon-world-v1',version:1,name:'世界地图'},
@@ -7,6 +8,34 @@ export const SAVE_MODULES=Object.freeze([
   {id:'run',key:'ai-girls-dungeon-run-v1',version:1,name:'冒险续玩'},
 ]);
 const ids=a=>Array.isArray(a)&&a.every(id=>typeof id==='string'&&id.length>0);
+function validateStory(s){
+  const counts=x=>isObject(x)&&Object.values(x).every(n=>Number.isSafeInteger(n)&&n>=0);
+  const levels=a=>Array.isArray(a)&&a.every(n=>[4,8,12,16,19].includes(n));
+  if(!isObject(s)||s.v!==1||!Number.isInteger(s.high)||s.high<0||s.high>70||
+    !ids(s.keep)||!ids(s.pool)||!ids(s.notices)||!isObject(s.tips)||!isObject(s.history)||
+    !Array.isArray(s.compensation)||!s.compensation.every(ids)||!counts(s.shovels)||
+    !isObject(s.paid)||!Object.values(s.paid).every(levels)||!levels(s.credit)||
+    (s.materials!=null&&!counts(s.materials))||
+    (s.trialHigh!=null&&(!counts(s.trialHigh)||Object.values(s.trialHigh).some(n=>n>10)))||
+    (s.trialEnabled!=null&&typeof s.trialEnabled!=="boolean")||
+    (s.trialMap!=null&&typeof s.trialMap!=="string")||
+    (s.buildZone!=null&&(!Number.isInteger(s.buildZone)||s.buildZone<0||s.buildZone>6)))fail('STRUCTURE','主线进度无效');
+  const receipts=s.trialReceipts;
+  const stepIds=[1,3,5,7,10], milestoneIds=[4,8,12,16,19];
+  if(receipts!=null&&(!Array.isArray(receipts)||receipts.length>35||
+    !receipts.every(r=>isObject(r)&&MAP_ORDER.includes(r.map)&&stepIds.includes(r.step)&&typeof r.credited==="boolean"&&typeof r.newTitle==="boolean"&&(!r.newTitle||r.step===10)&&
+      Number.isInteger(r.mastery)&&(r.step===10?r.mastery>=1&&r.mastery<=7:r.mastery===0)&&
+      (s.paid[r.map]||[]).includes(milestoneIds[stepIds.indexOf(r.step)]))||
+    new Set(receipts.map(r=>r.map+":"+r.step)).size!==receipts.length))fail('STRUCTURE','噩梦奖励记录无效');
+  // Permit the previous 4h rare remainder on import; tickChest settles the
+  // now-due 3h interval once while retaining loot and accrued balances.
+  if(s.chest!=null){
+    const c=s.chest;
+    if(!isObject(c)||!counts(c.loot)||!['at','stored','rare','gems','stars','rolls'].every(k=>Number.isSafeInteger(c[k])&&c[k]>=0)||
+      c.stored>86400000||c.rare>=14400000)fail('STRUCTURE','梦境宝箱数据无效');
+  }
+  for(const d of [s.retry,s.replay])if(d!=null)validateRun(d);
+}
 function validateRun(d){
   const run=d;
     const players=run?.cfg?.players,route=run?.game?.route,p=run?.player;
@@ -34,6 +63,7 @@ export function validateSnapshot(s){
     const d=p.data;
     if(m.id==='main'&&(!Array.isArray(d.chars)||typeof d.tokens!=='number'||!Number.isFinite(d.tokens)||d.tokens<0))fail('STRUCTURE','主存档角色或资产无效');
     if(m.id==='main'){
+      if(d.story!=null)validateStory(d.story);
       if(!ids(d.chars) || (d.sel!=null&&typeof d.sel!=='string') ||
          (d.titles?.seen!=null&&!ids(d.titles.seen))||(d.titles?.own!=null&&!isObject(d.titles.own))||
          (d.daily?.days!=null&&(!isObject(d.daily.days)||!Object.values(d.daily.days).every(isObject)))||

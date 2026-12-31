@@ -192,7 +192,7 @@ function drawReel(g, s, off = 0, s2 = null) {
 function slotDialog(game, md, ev, hooks) {
   const box = md.querySelector(".ev-opts"), nv = game.npc, S = ev.slot;
   const area = el("div", "ev-dice ev-slot");
-  area.innerHTML = `<div class="dice-round o1"></div><div class="slot-reels">${"<canvas width='10' height='10'></canvas>".repeat(3)}</div><div class="dice-res outline">777 大奖 · 三连有奖</div><div class="dice-sub o1">两个相同小奖 · 骷髅有风险</div>`;
+  area.innerHTML = `<div class="dice-round o1"></div><div class="slot-reels">${"<canvas width='10' height='10'></canvas>".repeat(3)}</div><div class="dice-res outline">777 大奖 · 只认三连</div><div class="dice-sub o1">落空 30% · 三连骷髅 25%</div>`;
   box.before(area);
   md.querySelector(".event-panel").classList.add("dice-mode");
   const reels = [...area.querySelectorAll(".slot-reels canvas")].map((c) => c.getContext("2d")), $ = (q) => area.querySelector(q);
@@ -211,7 +211,7 @@ function slotDialog(game, md, ev, hooks) {
   };
   const pull = () => {
     if (busy) return;
-    const r = hooks.spin();
+    const r = nv.spin || hooks.spin();
     if (!r) return;
     busy = true;
     box.querySelectorAll(".btn").forEach((b) => (b.disabled = true));
@@ -234,18 +234,19 @@ function slotDialog(game, md, ev, hooks) {
       });
       if (t - lastTick > 90 && t < stops[2]) (lastTick = t), sfx("click", 0.02);
       if (t < stops[2]) return requestAnimationFrame(tick);
-      const q = r.pay, good = q.kind === "jackpot" || q.kind === "win" || q.kind === "small";
+      const q = r.pay, good = q.kind === "jackpot" || q.kind === "win";
       area.classList.add(good ? "win" : "lose");
       $(".dice-res").textContent = r.reels.map((i) => SLOT_SYMS[i].name).join(" · ");
       $(".dice-res").style.color = good ? "#ffe14a" : "#ff8a8a";
       $(".dice-sub").textContent = q.text;
-      hooks.settleSlot();
+      hooks.settleSlot(r);
       busy = false;
       buttons();
     };
     requestAnimationFrame(tick);
   };
   buttons();
+  if (nv.spin) pull(); // resume a locked result if the dialog was interrupted
 }
 
 // ---------------------------------------------------------------- 奇遇商人's goods
@@ -263,6 +264,7 @@ function shopDialog(game, md, ev, hooks) {
     area.querySelector(".sh-wallet").innerHTML = `<img class="sh-cur" src="${iconURL("shovel_au", 2)}" alt="">${w.au} · <i class="cur gem"></i>${w.gem}`;
     grid.innerHTML = "";
     for (const g of shop.goods) {
+      if(g.egg && w.eggs===false)continue;
       const has = bought.includes(g.id), afford = g.cost.au ? w.au >= g.cost.au : w.gem >= g.cost.gem;
       const card = el("div", "sh-good" + (has ? " sold" : "") + (g.egg ? " e-" + g.egg : " e-card"));
       card.innerHTML = `<div class="sh-pic"></div><b class="o1">${g.name}</b><small class="o1">${g.sub}</small><span class="sh-price o1${afford ? "" : " poor"}">${price(g.cost)}</span>`;

@@ -4,6 +4,7 @@ const CHARS_SPEED = 110;
 import { moveCircle, flowDir, los, tileAt, BUSH, WALL } from "./map.js";
 import { T } from "./data.js";
 import { bossColossus, bossMyco, bossTempest } from "./worldbosses.js";
+import { scaleWorldEnemy } from "./world-balance.js";
 
 function nearestPlayer(g, e) {
   let best = null, bd = 1e9, hidden = true;
@@ -68,7 +69,7 @@ export function updateEnemy(g, e, dt) {
   }
   const sp = e.def.spd * (e.slowT > 0 ? 1 - e.slowK : 1) * (e.elite ? 1.1 : 1);
   e.t += dt;
-  e.cd -= dt;
+  e.cd -= dt * (e.boss ? g.stage?.pace ?? e.pace ?? 1 : 1);
   e.face = p.x < e.x ? -1 : 1;
   const walk = (k = 1) => {
     let dir;
@@ -421,7 +422,7 @@ export function updateEnemy(g, e, dt) {
 // ----------------------------------------------------------------- the boss: 幻觉之眼
 function bossEye(g, e, p, d, dt) {
   const frac = e.hp / e.maxHp;
-  const phase = frac > 0.66 ? 1 : frac > 0.33 ? 2 : 3;
+  const phase = Math.min(g.stage?.phases??3, frac > 0.66 ? 1 : frac > 0.33 ? 2 : 3);
   if (e.phase !== phase) {
     e.phase = phase;
     if (phase > 1) {
@@ -430,6 +431,13 @@ function bossEye(g, e, p, d, dt) {
       g.sound("boss");
       spawnBossAdds(g, e, phase === 2 ? ["bat", "bat", "wisp", "wisp"] : ["ghost", "wisp", "wisp", "bat", "bat"]);
     }
+  }
+  if (g.stage?.n===8 && frac<.65 && !e.reflected && g.host) {
+    e.reflected=true;
+    const clone=g.spawnEnemy("eyeball",e.x+60,e.y,false,.6);
+    clone.def={...clone.def,sprite:e.def.sprite,name:"幻眼残像"};
+    clone.sizeK=.52; clone.hp=clone.maxHp=e.maxHp*.06;
+    g.text(clone.x,clone.y-45,"残像","#cbb4ff");
   }
   const speedK = phase === 3 ? 1.35 : phase === 2 ? 1.15 : 1;
   // drift toward the room's center line, keep some distance
@@ -469,6 +477,7 @@ function bossEye(g, e, p, d, dt) {
   if (phase >= 3) opts.push("spiral", "summon");
   if (phase >= 2) opts.push("gaze");
   let k = opts[(Math.random() * opts.length) | 0];
+  if ([4,10].includes(g.stage?.n) && !e.gazed) {k="gaze"; e.gazed=true;}
   if (e.forcePick) (k = e.forcePick), (e.forcePick = null); // tests
   g.sound("laser", 0.2);
   switch (k) {
@@ -490,7 +499,7 @@ function bossEye(g, e, p, d, dt) {
       break;
     }
     case "burst": {
-      const waves = phase === 1 ? 3 : 4, n = phase === 3 ? 22 : 16;
+      const waves = g.stage?.n===1 ? 1 : phase===1 ? 3 : 4, n=g.stage?.n===1 ? 9 : phase===3 ? 22 : 16;
       for (let w = 0; w < waves; w++)
         g.after(w * 0.35, () => {
           if (e.dead) return;
@@ -530,10 +539,18 @@ function bossEye(g, e, p, d, dt) {
   }
 }
 export function spawnBossAdds(g, e, list) {
-  if (g.enemies.length > 14) return;
+  // The continent has many loaded sleeping residents. They must not consume
+  // the boss's summon budget; bound the live local adds separately.
+  if(g.world){
+    const own=g.enemies.filter(q=>!q.dead&&q.bossAdd===e.id).length;
+    const live=g.enemies.filter(q=>!q.dead&&q.bossAdd!=null).length;
+    list=list.slice(0,Math.max(0,Math.min(6-own,10-live)));
+  }else if (g.enemies.length > 14) return;
+  if(g.stage) list=list.slice(0, Math.max(0,g.stage.adds-g.enemies.filter(q=>!q.boss&&!q.dead).length));
   list.forEach((t, i) => {
     const a = (i / list.length) * TAU;
-    g.spawnEnemy(t, e.x + Math.cos(a) * 70, e.y + Math.sin(a) * 50, false, 0.7);
+    const q=g.spawnEnemy(t, e.x + Math.cos(a) * 70, e.y + Math.sin(a) * 50, g.stage?.n===9 && i===0, 0.7);
+    if(g.world){scaleWorldEnemy(q,e.region,"add");q.bossAdd=e.id;}
   });
 }
 
@@ -549,10 +566,11 @@ function bossFrost(g, e, p, d, dt) {
     g.text(e.x, e.y - 90, "分裂！", "#a8e0ff", 1.6, 1.3);
     g.sound("boss");
     const twin = g.spawnEnemy("boss_frost", e.x + 50, e.y + 10, false, 0.2);
+    if(e.worldBoss)Object.assign(twin,{worldBoss:e.worldBoss,home:e.home,arena:e.arena,pace:e.pace,region:e.region,aggro:1,announced:true});
     twin.sizeK = 0.72; twin.r = e.r; twin.splitDone = true; twin.maxHp = e.maxHp; twin.hp = e.hp; twin.phase = e.phase;
     e.x -= 30;
   }
-  const frac = e.hp / e.maxHp, phase = frac > 0.66 ? 1 : frac > 0.33 ? 2 : 3;
+  const frac = e.hp / e.maxHp, phase = Math.min(g.stage?.phases??3, frac > 0.66 ? 1 : frac > 0.33 ? 2 : 3);
   if (e.phase !== phase) {
     e.phase = phase;
     if (phase > 1) {
@@ -632,7 +650,7 @@ function bossCore(g, e, p, d, dt) {
     e.flash = Math.max(e.flash || 0, Math.sin(e.t * 30) > 0 ? 0.05 : 0);
     return;
   }
-  const frac = e.hp / e.maxHp, phase = frac > 0.66 ? 1 : frac > 0.33 ? 2 : 3;
+  const frac = e.hp / e.maxHp, phase = Math.min(g.stage?.phases??3, frac > 0.66 ? 1 : frac > 0.33 ? 2 : 3);
   if (e.phase !== phase) {
     e.phase = phase;
     if (phase > 1) {
@@ -721,7 +739,7 @@ function bossCore(g, e, p, d, dt) {
 // thorny vines sweep round it. On every phase change it shuts itself in bark for 2.5 s (takes 20% damage) and calls
 // in vine snakes.
 function bossRoot(g, e, p, d, dt) {
-  const frac = e.hp / e.maxHp, phase = frac > 0.66 ? 1 : frac > 0.33 ? 2 : 3;
+  const frac = e.hp / e.maxHp, phase = Math.min(g.stage?.phases??3, frac > 0.66 ? 1 : frac > 0.33 ? 2 : 3);
   e.face = 1;
   e.guardT = Math.max(0, (e.guardT || 0) - dt);
   if (e.phase !== phase) {
@@ -738,9 +756,9 @@ function bossRoot(g, e, p, d, dt) {
   const k = phase === 3 ? 1.3 : phase === 2 ? 1.12 : 1;
   for (const q of g.alivePlayers()) if (dist(q.x, q.y, e.x, e.y) < e.r + 14) g.hurt(q, 1, e);
   if (e.cd > 0 || !g.host) return;
-  const opts = ["roots", "spores", "roots"];
-  if (phase >= 2) opts.push("cage", "roots");
-  if (phase >= 3) opts.push("sweep", "cage");
+  const opts = g.stage?.n===3 ? ["roots"] : ["roots", "spores", "roots"];
+  if (phase >= 2 && g.stage?.n!==5 && g.stage?.n!==9) opts.push("cage", "roots");
+  if (phase >= 3 && g.stage?.n!==9) opts.push("sweep", "cage");
   // never the same special twice in a row
   let pick = opts[(Math.random() * opts.length) | 0];
   if (pick === e.lastPick && pick !== "roots") pick = "roots";
@@ -830,7 +848,7 @@ export const vineAngle = (z) => (z.id % 7) * 0.9 + Math.max(0, z.t - 0.6) * 2.1;
 // copy; only the real one, the one with a shadow, takes damage from the fight). Ice lances fly down marked lines;
 // a frost ring spreads out from her (dodge through it); from phase 3, icicles drop on marked spots.
 function bossWitch(g, e, p, d, dt) {
-  const frac = e.hp / e.maxHp, phase = frac > 0.66 ? 1 : frac > 0.33 ? 2 : 3;
+  const frac = e.hp / e.maxHp, phase = Math.min(g.stage?.phases??3, frac > 0.66 ? 1 : frac > 0.33 ? 2 : 3);
   const c = g.map.center;
   if (e.phase !== phase) {
     const first = e.phase == null;
@@ -850,7 +868,7 @@ function bossWitch(g, e, p, d, dt) {
   const sx = e.tx + Math.sin(e.t * 0.9) * 26, sy = e.ty + Math.cos(e.t * 1.3) * 12;
   if (dist(e.x, e.y, sx, sy) > 4) {
     const a = angTo(e.x, e.y, sx, sy);
-    moveCircle(g.map, e, Math.cos(a) * d.spd * dt, Math.sin(a) * d.spd * dt, true);
+    moveCircle(g.map, e, Math.cos(a) * e.def.spd * dt, Math.sin(a) * e.def.spd * dt, true);
   }
   e.face = p.x < e.x ? -1 : 1;
   for (const q of g.alivePlayers()) if (dist(q.x, q.y, e.x, e.y) < e.r + 10) if (g.hurt(q, 1, e)) q.buff.slow = 1.5;
@@ -952,7 +970,7 @@ function witchClone(g, e, p, d, dt) {
 // burning trail, a ring marks where it will burst out, and it erupts there. From phase 2 a fire ring as it surfaces;
 // from phase 3 it dives twice in a row.
 function bossWorm(g, e, p, d, dt) {
-  const frac = e.hp / e.maxHp, phase = frac > 0.66 ? 1 : frac > 0.33 ? 2 : 3;
+  const frac = e.hp / e.maxHp, phase = Math.min(g.stage?.phases??3, frac > 0.66 ? 1 : frac > 0.33 ? 2 : 3);
   e.face = 1;
   if (e.phase !== phase) {
     const first = e.phase == null;
@@ -1128,13 +1146,15 @@ function bossBaku(g, e, p, d, dt) {
     e.vulnT = Math.max(e.vulnT || 0, 0.2);
     return;
   }
-  const frac = e.hp / e.maxHp, phase = frac > 0.66 ? 1 : frac > 0.33 ? 2 : 3;
-  if (e.phase !== phase) {
-    const first = e.phase == null;
+  // Healing during a sleep must never re-arm a completed health threshold.
+  // Cross both thresholds in one hit? Queue the next stage after this sleep.
+  const targetPhase=Math.min(g.stage?.phases??3,e.hp>e.maxHp*.66?1:e.hp>e.maxHp*.33?2:3);
+  const prev=e.phase??1, phase=Math.max(prev,Math.min(targetPhase,prev+1));
+  if (prev !== phase) {
     e.phase = phase;
-    if (!first && g.host) {
+    if (g.host) {
       // falls asleep inside its dream bubbles
-      e.sleepT = 10;
+      e.sleepT = 10; e.guardT=1; e.st="sleep";
       const n = phase >= 3 ? 5 : 4;
       for (let i = 0; i < n; i++) {
         const q = g.spawnEnemy("dream_orb", e.x, e.y, false, 0.4);
@@ -1145,12 +1165,12 @@ function bossBaku(g, e, p, d, dt) {
       g.sound("boss", 0.5);
       return;
     }
-  }
+  }else e.phase=phase;
   const k = phase === 3 ? 1.3 : phase === 2 ? 1.12 : 1, H = 46;
   // float a slow loop round the hall (not while inhaling or charging)
   if (e.st !== "inhale" && e.st !== "dash") {
     const tx = c.x + Math.sin(e.t * 0.35) * 160, ty = c.y - 30 + Math.cos(e.t * 0.5) * 50, a0 = angTo(e.x, e.y, tx, ty);
-    if (dist(e.x, e.y, tx, ty) > 6) moveCircle(g.map, e, Math.cos(a0) * d.spd * dt, Math.sin(a0) * d.spd * dt, true);
+    if (dist(e.x, e.y, tx, ty) > 6) moveCircle(g.map, e, Math.cos(a0) * e.def.spd * dt, Math.sin(a0) * e.def.spd * dt, true);
     e.face = p.x < e.x ? -1 : 1;
   }
   // 吞梦: the pull, while inhaling
@@ -1169,14 +1189,16 @@ function bossBaku(g, e, p, d, dt) {
   }
   for (const q of g.alivePlayers()) if (dist(q.x, q.y, e.x, e.y) < e.r + 8) g.hurt(q, 1, e);
   if (e.cd > 0 || !g.host) return;
-  const opts = ["bubbles", "breath", "bubbles", "charge"];
-  if (phase >= 2) opts.push("breath", "charge");
-  if (phase >= 3) opts.push("breath");
-  let pick = opts[(Math.random() * opts.length) | 0];
-  if (pick === e.lastPick && pick !== "bubbles") pick = "bubbles";
+  // The whole volley lives ~4.2s; no second volley can overlap it.
+  // Do not force bubbles when the other moves repeat.
+  const opts=["breath","charge"];
+  if ((e.nextDream||0)<=g.time)opts.push("bubbles");
+  const choices=opts.filter(k=>k!==e.lastPick);
+  let pick = choices[(Math.random()*choices.length)|0];
   if (e.forcePick) (pick = e.forcePick), (e.forcePick = null); // tests
   e.lastPick = pick;
   if (pick === "bubbles") {
+    e.nextDream=g.time+(g.world?8:6);
     // slow dream bubbles at each player; each bursts into a ring of 6 small shots after 2 s
     const n = phase === 1 ? 3 : 5;
     for (const q of g.alivePlayers()) {
@@ -1184,7 +1206,7 @@ function bossBaku(g, e, p, d, dt) {
       for (let i = 0; i < n; i++) {
         const b = shoot(g, e, base + (i - (n - 1) / 2) * 0.32, { spd: 62 * k, h: H, r: 10, kind: "dream", life: 2.1 });
         g.after(2.0, () => {
-          if (!g.bullets.includes(b)) return;
+          if (e.dead || (g.world&&e.home&&!e.aggro) || !g.bullets.includes(b)) return;
           b.life = 0;
           for (let j = 0; j < 6; j++) {
             const nb = g.mkBullet(null, { side: "e", x: b.x, y: b.y, h: b.h, a: (j / 6) * TAU + i, spd: 105 * k, dmg: 1, kind: "dream", r: 4, life: 2.2, elem: null });
@@ -1195,7 +1217,7 @@ function bossBaku(g, e, p, d, dt) {
       }
     }
     g.sound("shoot_water", 0.3);
-    e.cd = 2.1 / k;
+    e.cd = 2.8 / k;
   } else if (pick === "breath") {
     // 吞梦吐息: 1.6 s inhale (everyone is dragged in), a 0.5 s marked cone, then the breath
     e.st = "inhale";
@@ -1203,10 +1225,10 @@ function bossBaku(g, e, p, d, dt) {
     g.vfx("arcane/portal", e.x, e.y - 30, { life: 1.6, palette: ["#0a0820", "#2a2a72", "#5a66c4", "#8a9ae8", "#c8d4ff", "#ffffff"] });
     g.sound("portal", 0.4);
     g.after(1.6, () => {
-      if (e.dead || e.sleepT > 0) return void (e.st = "idle");
+      if (e.dead || (g.world&&e.home&&!e.aggro) || e.sleepT > 0) return void (e.st = "idle");
       const q = g.alivePlayers()[0] || p, a = angTo(e.x, e.y, q.x, q.y), half = phase >= 3 ? 0.62 : 0.5, R = 300;
       g.addZone({ kind: "cone", x: e.x, y: e.y, r: R, life: 0.55, side: "e", a0: a, half, onEnd: (z) => {
-        if (e.dead) return;
+        if (e.dead || (g.world&&e.home&&!e.aggro) || e.sleepT>0) return;
         g.vfx("shadow/dark-explosion", e.x + Math.cos(a) * 90, e.y + Math.sin(a) * 60, { palette: ["#0a0820", "#2a1a5a", "#6a3ab0", "#b07aff", "#e8c8ff", "#ffffff", "#ffffff", "#ffffff"] });
         for (const o of g.alivePlayers()) {
           const da = Math.abs(Math.atan2(Math.sin(angTo(z.x, z.y, o.x, o.y) - a), Math.cos(angTo(z.x, z.y, o.x, o.y) - a)));
@@ -1223,7 +1245,7 @@ function bossBaku(g, e, p, d, dt) {
     g.line(e.x, e.y, e.x + Math.cos(a) * L, e.y + Math.sin(a) * L, "#c8a8ff", 12, 0.7, "warn");
     e.st = "dash-wind";
     g.after(0.7, () => {
-      if (e.dead || e.sleepT > 0) return void (e.st = "idle");
+      if (e.dead || (g.world&&e.home&&!e.aggro) || e.sleepT > 0) return void (e.st = "idle");
       e.st = "dash";
       e.cvx = Math.cos(a) * 420 * k;
       e.cvy = Math.sin(a) * 420 * k;
@@ -1271,7 +1293,7 @@ function bossJudge(g, e, p, d, dt) {
     e.flash = Math.max(e.flash || 0, Math.sin(e.t * 30) > 0 ? 0.05 : 0);
     return;
   }
-  const frac = e.hp / e.maxHp, phase = frac > 0.66 ? 1 : frac > 0.33 ? 2 : 3;
+  const frac = e.hp / e.maxHp, phase = Math.min(g.stage?.phases??3, frac > 0.66 ? 1 : frac > 0.33 ? 2 : 3);
   if (e.phase !== phase) {
     const first = e.phase == null;
     e.phase = phase;

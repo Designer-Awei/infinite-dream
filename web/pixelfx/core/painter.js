@@ -5,6 +5,9 @@
 import { clamp } from "./math.js";
 // glow falloff (1 - sqrt(d²))² sampled on d² in [0, 1)
 const FALL = new Float32Array(1024).map((_, i) => (1 - Math.sqrt(i / 1023)) ** 2);
+// Radial glow calls are synchronous. Keep one bounded reusable column table;
+// Float64 preserves the precise multiplication/falloff bin of the old loop.
+let glowDx2=new Float64Array(0);
 import { hex } from "./color.js";
 import { rasterText, textWidth, FONTS } from "./font.js";
 
@@ -104,15 +107,32 @@ export class Painter {
     // Smoke and dust use flat translucent discs. Avoid a transformed
     // shader callback, polar angle and distance per pixel in a burst.
     if (typeof c !== "function" && typeof a !== "function") {
-      if (!c || a * this.fade <= 0.004) return;
+      a *= this.fade;
+      if (!c || a <= 0.004) return;
       const x = this.toX(cx, cy), y = this.toY(cx, cy), rr = r * r;
-      const x0 = Math.max(this.ox, Math.ceil(x-r-.5)), x1 = Math.min(this.ox+this.w-1, Math.floor(x+r-.5));
-      const y0 = Math.max(this.oy, Math.ceil(y-r-.5)), y1 = Math.min(this.oy+this.h-1, Math.floor(y+r-.5));
-      for (let j=y0; j<=y1; j++) {
-        const dy = j+.5-y, dy2 = dy*dy;
-        for (let i=x0; i<=x1; i++) {
-          const dx = i+.5-x;
-          if (dx*dx+dy2 <= rr) this.blendPx(i, j, c, a);
+      const ox=this.ox,oy=this.oy,W=this.w,H=this.h,C=this.C,D=this.D;
+      const x0 = Math.max(ox, Math.ceil(x-r-.5)), x1 = Math.min(ox+W-1, Math.floor(x+r-.5));
+      const y0 = Math.max(oy, Math.ceil(y-r-.5)), y1 = Math.min(oy+H-1, Math.floor(y+r-.5));
+      const cr=c&255,cg=(c>>>8)&255,cb=(c>>>16)&255,ia=1-a;
+      for (let sy=y0; sy<=y1; sy++) {
+        const dy=sy+.5-y,dy2=dy*dy;
+        if(dy2>rr)continue;
+        // Conservative row span: keep the original circle predicate at
+        // both ends (including floating-point borderline pixels).
+        const span=Math.sqrt(rr-dy2);
+        let lo=Math.max(x0,Math.ceil(x-span-.5)-1),hi=Math.min(x1,Math.floor(x+span-.5)+1);
+        while(lo<=hi){const dx=lo+.5-x;if(dx*dx+dy2<=rr)break;lo++;}
+        while(hi>=lo){const dx=hi+.5-x;if(dx*dx+dy2<=rr)break;hi--;}
+        if(lo>hi)continue;
+        if(lo-ox<D[0])D[0]=lo-ox;if(hi-ox>D[2])D[2]=hi-ox;
+        if(sy-oy<D[1])D[1]=sy-oy;if(sy-oy>D[3])D[3]=sy-oy;
+        const row=(sy-oy)*W-ox;
+        for(let i=row+lo,end=row+hi;i<=end;i++){
+          const d=C[i],da=(d>>>24)/255,oa=a+da*ia,k=a/oa,j=1-k;
+          // Identical arithmetic and integer conversion to blendPx; only
+          // invariant source channels, bounds and dirty updates are hoisted.
+          const R=(cr*k+(d&255)*j)&255,G=(cg*k+((d>>>8)&255)*j)&255,B=(cb*k+((d>>>16)&255)*j)&255;
+          C[i]=(((oa*255)&255)<<24)|(B<<16)|(G<<8)|R;
         }
       }
       return;
@@ -336,12 +356,36 @@ export class Painter {
     if (y1 - oy > D[3]) D[3] = y1 - oy;
     this.frame.lit = true;
     const L = this.L, cr = c & 255, cg = (c >>> 8) & 255, cb = (c >>> 16) & 255, ir = 1 / r;
+    // Large disks repeat the same X distance for every row. Small lights
+    // retain the original arithmetic, avoiding setup overhead.
+    const width=x1-x0+1, disk=r>=12&&width>=16;
+    let limit=1;
+    if(disk){
+      // The table is monotone. Exclude rows and columns that cannot produce
+      // even the original >.004 light contribution; keep a conservative
+      // tolerance then use the original exact d/kk tests on visited pixels.
+      let a=0,b=1023;
+      while(a<b){const m=Math.ceil((a+b)/2);if(FALL[m]*k>.004)a=m;else b=m-1;}
+      limit=Math.min(1,(a+1)/1023+1e-12);
+      if(glowDx2.length<width)glowDx2=new Float64Array(width);
+      for(let sx=x0;sx<=x1;sx++){
+        const dx=(sx+.5-cx)*ir;glowDx2[sx-x0]=dx*dx;
+      }
+    }
     for (let sy = y0; sy <= y1; sy++) {
       const dy = (sy + 0.5 - cy) * ir, dy2 = dy * dy;
-      if (dy2 >= 1) continue;
+      if (dy2 >= limit) continue;
       const row = (sy - oy) * W - ox;
-      for (let sx = x0; sx <= x1; sx++) {
-        const dx = (sx + 0.5 - cx) * ir, d = dx * dx + dy2;
+      let lo=x0,hi=x1;
+      if(disk){
+        // Conservative integer extent: retain the exact original d>=1 test,
+        // including the extra edge pixels, so floating rounding is unchanged.
+        const span=r*Math.sqrt(limit-dy2);
+        lo=Math.max(x0,Math.floor(cx-span-.5)-1);
+        hi=Math.min(x1,Math.ceil(cx+span-.5)+1);
+      }
+      for (let sx = lo; sx <= hi; sx++) {
+        const dx = disk?0:(sx + 0.5 - cx) * ir, d = (disk?glowDx2[sx-x0]:dx*dx) + dy2;
         if (d >= 1) continue;
         const kk = FALL[(d * 1023) | 0] * k;
         if (kk <= 0.004) continue;

@@ -11,6 +11,54 @@ export const CRATE_HP = 30, DRAGON_WALL_HP = CRATE_HP * 2;
 export const SOLID = (t) => t === WALL || t === WATER || t === CRATE || t === BARREL;
 export const BLOCKS_SHOT = (t) => t === WALL || t === CRATE || t === BARREL;
 const LIFT = 14; // block height in px (3/4 view)
+// Prop artwork and attack collision share these projected coordinates. The
+// walkable tile grid remains unchanged (feet/ground physics).
+export const PROP_LIFT = 8;
+const CRATE_ART = Object.freeze({ x:2, y:2, w:28, h:35 });
+export function propRect(tx, ty, t) {
+  const x=tx*T,y=ty*T-PROP_LIFT;
+  if(t===CRATE)return [x+CRATE_ART.x,y+CRATE_ART.y,x+CRATE_ART.x+CRATE_ART.w,y+CRATE_ART.y+CRATE_ART.h];
+  if(t===BARREL)return [x+3.5,y+2,x+28.5,y+38];
+  return null;
+}
+// Exact segment entry for a circle swept against a rectangle. Intersect the
+// expanded slab once; only a grazing rounded corner needs a second test.
+function rectEntry(ax,ay,dx,dy,l,t,r,b){
+  let lo=0,hi=1;
+  if(dx===0){if(ax<l||ax>r)return Infinity;}
+  else {const a=(l-ax)/dx,c=(r-ax)/dx;lo=Math.max(lo,Math.min(a,c));hi=Math.min(hi,Math.max(a,c));}
+  if(dy===0){if(ay<t||ay>b)return Infinity;}
+  else {const a=(t-ay)/dy,c=(b-ay)/dy;lo=Math.max(lo,Math.min(a,c));hi=Math.min(hi,Math.max(a,c));}
+  return lo<=hi?lo:Infinity;
+}
+function circleEntry(ax,ay,dx,dy,cx,cy,r){
+  const x=ax-cx,y=ay-cy,c=x*x+y*y-r*r;
+  if(c<=0)return 0;
+  const a=dx*dx+dy*dy;
+  if(!a)return Infinity;
+  const b=x*dx+y*dy,disc=b*b-a*c;
+  if(disc<0||b>=0)return Infinity;
+  const u=(-b-Math.sqrt(disc))/a;
+  return u>=0&&u<=1?u:Infinity;
+}
+export function propHitsAlong(m,ax,ay,bx,by,r=0){
+  const hits=[],dx=bx-ax,dy=by-ay;
+  const x0=Math.max(0,Math.floor((Math.min(ax,bx)-r)/T)),x1=Math.min(m.W-1,Math.floor((Math.max(ax,bx)+r)/T));
+  const y0=Math.max(0,Math.floor((Math.min(ay,by)-r)/T)),y1=Math.min(m.H-1,Math.floor((Math.max(ay,by)+r+PROP_LIFT)/T));
+  for(let ty=y0;ty<=y1;ty++)for(let tx=x0;tx<=x1;tx++){
+    const i=ty*m.W+tx,t=m.t[i];
+    if((t!==CRATE&&t!==BARREL)||m.crates?.[i]?.dead)continue;
+    const [l,top,rr,bottom]=propRect(tx,ty,t);
+    let u=rectEntry(ax,ay,dx,dy,l-r,top-r,rr+r,bottom+r);
+    if(u===Infinity)continue;
+    if(r>0){
+      const x=ax+dx*u,y=ay+dy*u,cx=Math.max(l,Math.min(x,rr)),cy=Math.max(top,Math.min(y,bottom));
+      if((x-cx)**2+(y-cy)**2>r*r+1e-9)u=circleEntry(ax,ay,dx,dy,cx,cy,r);
+    }
+    if(u!==Infinity)hits.push({i,t,u});
+  }
+  return hits.length>1?hits.sort((a,b)=>a.u-b.u||a.i-b.i):hits;
+}
 
 export const THEMES = [
   { // 数据草原
@@ -276,13 +324,54 @@ export function flowField(m, targets, previous) {
   }
   return D;
 }
+// The original BFS remains the reference and handles untracked/foreign maps.
+// An internal actor-owned field can be reused at its existing refresh instant
+// only when every source tile and the entire raw map topology match exactly.
+// Comparing raw 32-bit words is cheap, includes even direct tile writes (saved
+// cracks, props, networks), and avoids relying on a manual invalidation counter.
+const flowMemo = new WeakMap();
+function flowWords(t) {
+  return t.byteOffset % 4 === 0 ? new Uint32Array(t.buffer,t.byteOffset,t.length >>> 2) : null;
+}
+function sameTopology(t, memo) {
+  const a=memo.words, b=memo.snapshotWords;
+  let i=0;
+  if(a&&b) {
+    for(let j=0;j<a.length;j++) if(a[j]!==b[j]) return false;
+    i=a.length*4;
+  }
+  for(;i<t.length;i++) if(t[i]!==memo.snapshot[i])return false;
+  return true;
+}
+export function flowFieldCached(m,targets,previous) {
+  const t=m.t;
+  // Full 256×256 comparison was slower in the measured continent fixture;
+  // only use this exact memo on compact rooms, where it had a clear win.
+  if(!(t instanceof Uint8Array)||t.length>4096)return flowField(m,targets,previous);
+  const memo=previous&&flowMemo.get(previous), count=targets.length;
+  const valid=!!memo&&memo.map===m&&memo.tiles===t&&memo.W===m.W&&memo.H===m.H&&memo.max===(m.flowMax||0);
+  const targetKey=p=>Math.floor(p.y/T)*m.W+Math.floor(p.x/T);
+  let unchanged=valid&&memo.keys.length===count;
+  if(unchanged)for(let j=0;j<count;j++)if(memo.keys[j]!==targetKey(targets[j])){unchanged=false;break}
+  if(unchanged&&sameTopology(t,memo))return previous;
+  const D=flowField(m,targets,previous);
+  const next=valid&&D===previous?memo:{map:m,tiles:t,W:m.W,H:m.H,max:m.flowMax||0,keys:[],snapshot:new Uint8Array(t.length),words:flowWords(t)};
+  if(!next.snapshotWords)next.snapshotWords=flowWords(next.snapshot);
+  next.keys.length=count;
+  for(let j=0;j<count;j++) next.keys[j]=targetKey(targets[j]);
+  next.snapshot.set(t);
+  flowMemo.set(D,next);
+  return D;
+}
+// Constant order is intentional: ties retain the same direction as before.
+const FLOW_DX=[1,-1,0,0,1,1,-1,-1], FLOW_DY=[0,0,1,-1,1,-1,1,-1];
 /** Direction to walk along a flow field from (x,y). */
 export function flowDir(m, D, x, y) {
   const tx = Math.floor(x / T), ty = Math.floor(y / T), W = m.W;
   const here = D[ty * W + tx];
   let best = here < 0 ? 9999 : here, bx = 0, by = 0;
-  for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
-    const nx = tx + dx, ny = ty + dy;
+  for(let i=0;i<8;i++){
+    const dx=FLOW_DX[i],dy=FLOW_DY[i],nx=tx+dx,ny=ty+dy;
     if (nx < 0 || ny < 0 || nx >= W || ny >= m.H) continue;
     const v = D[ny * W + nx];
     if (v < 0) continue;
@@ -386,7 +475,7 @@ export function crateSprite(kind) {
   if (cache.has(key)) return cache.get(key);
   const c = cv(T, T + 10), g = c.getContext("2d");
   if (kind === "crate") {
-    px(g, 2, 2, 28, 35, "#643628");
+    px(g, CRATE_ART.x, CRATE_ART.y, CRATE_ART.w, CRATE_ART.h, "#643628");
     px(g, 4, 4, 24, 14, "#ffca77");
     px(g, 6, 6, 20, 9, "#c57b3c");
     px(g, 6, 7, 20, 7, "#e69e51");

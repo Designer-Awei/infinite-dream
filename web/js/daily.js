@@ -1,8 +1,8 @@
-// 每日梦境: one fixed run a day for everyone — the same seed (rooms, route), girl, map, two 噩梦契约 terms and a
+// 每日梦境: one fixed run a day for everyone — the same seed (rooms, route), girl, map, one or two mild changes and a
 // blessing, all derived from the local date. Finishing a daily run (win or lose) checks the day in: the 7-day
 // calendar pays the streak day's reward once a day, a clear adds a bonus; a missed day starts the streak over.
-import { FIXED_PACT, CHAR_ORDER, playableHero, CHARS, MAPS, MAP_ORDER, PACTS } from "./data.js";
-import { load, save } from "./save.js";
+import { CHAR_ORDER, playableHero, CHARS, MAPS, MAP_ORDER } from "./data.js";
+import { load, save, dailyCheckinProgress } from "./save.js";
 import { petState, grantEggs } from "./petsave.js";
 
 const pad = (n) => String(n).padStart(2, "0");
@@ -38,25 +38,17 @@ export const DAILY_REWARDS = [
 ];
 export const DAILY_CLEAR = 300;
 
-/** today's (or any date's) dream: { key, seed, cid, map, pact, pactIds, blessing } */
+/** today's (or any date's) dream: { key, seed, cid, map, changes, blessing } */
 export function dailyOf(key = dayKey()) {
   const seed = hash("infinite-dream:" + key), r = lcg(seed);
   // Keep registry order and consume exactly one roll, even when a pending
   // definition is present. Daily guests need not be owned by this player.
   const roster = CHAR_ORDER.filter(playableHero);
   const cid = roster[Math.floor(r() * roster.length)], map = MAP_ORDER[Math.floor(r() * MAP_ORDER.length)];
-  // two different terms at level 1, at most 4 points together (no 凶猛 + 护盾停转 double)
-  const pool = PACTS.map((q) => q.id), pactIds = [];
-  while (pactIds.length < 2) {
-    const id = pool[Math.floor(r() * pool.length)];
-    if (pactIds.includes(id)) continue;
-    const pts = [...pactIds, id].reduce((a, k) => a + PACTS.find((q) => q.id === k).pts, 0);
-    if (pts <= 4) pactIds.push(id);
-  }
+  const changes = r()<.5 ? {bullet:1.05} : {speed:1.05};
+  if(r()<.55)changes.coins=.9;
   const bk = Object.keys(BLESSINGS), blessing = bk[Math.floor(r() * bk.length)];
-  // (the difficulty itself is fixed: every term at its top level but 护盾停转 — FIXED_PACT, applied by the game;
-  // pactIds / pact stay for old callers)
-  return { key, seed: seed % 1e9, cid, map, pact: { ...FIXED_PACT }, pactIds: Object.keys(FIXED_PACT), blessing };
+  return { key, seed: seed % 1e9, cid, map, changes, blessing };
 }
 
 /** the saved calendar: { last, streak, days: { [key]: { runs, win, best } } } (old days pruned to the last 40) */
@@ -65,6 +57,7 @@ export function dailyState() {
   const d = (m.daily = m.daily && typeof m.daily === "object" ? m.daily : {});
   d.days = d.days && typeof d.days === "object" ? d.days : {};
   d.streak = Math.max(0, d.streak | 0);
+  d.totalCheckins = dailyCheckinProgress(m);
   return d;
 }
 /** the streak as of today: a gap since the last check-in breaks it (shown as 0 until today's run) */
@@ -98,9 +91,10 @@ export function finishDaily(key, win, rooms) {
   day.runs++;
   day.best = Math.max(day.best, rooms | 0);
   // only today's dream checks in (a run started yesterday and finished after midnight just records)
-  if (key === today && d.last !== today) {
+  if (key === today && (!d.last || d.last < today) && !day.checked) {
+    d.totalCheckins = Math.min(7, d.totalCheckins + 1);
     d.streak = d.last === prevKey(today) ? d.streak + 1 : 1;
-    d.last = today;
+    d.last = today; day.checked=true;
     const rw = DAILY_REWARDS[(d.streak - 1) % 7];
     grant(rw);
     rows.push(["每日打卡", `连续 ${d.streak} 天 · ${rw.text}`]);

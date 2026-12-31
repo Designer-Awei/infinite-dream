@@ -1,0 +1,80 @@
+{
+  "provider": "PixelLab",
+  "file": "web/assets/ui/dream-chest.webp",
+  "sha256": "5b49e8afa90cebc113f5f1ee9a9c0f3985023306b499b0d19c84b43437c1c1bb",
+  "format": "lossless WebP",
+  "cell": [
+    144,
+    144
+  ],
+  "columns": 17,
+  "firstFrame": {
+    "job": "generate-image-v2",
+    "choice": 0,
+    "offset": [
+      24,
+      42
+    ],
+    "request": {
+      "image_size": {
+        "width": 96,
+        "height": 96
+      },
+      "description": "An original closed wooden treasure chest sprite for an exquisite pixel roguelike RPG. A compact domed lid, three warm chestnut plank boards, heavy polished honey gold bands wrapping the sides, deep navy blue metal feet, gold studs, a large luminous turquoise diamond gem centered on the gold clasp. A tiny gold crescent moon inlay on the deep indigo blue top central panel. Closed lid. Centered horizontal, front view from slightly above, very slight three-quarter view showing a sliver of right side. Entire chest visible. Bold clean dark purple pixel outlines, intentional chunky clusters, rich 5 tone shading, glossy sharp rim lights, light from upper left. Chest fills 78 percent width, sits low at the bottom with headroom for opening its lid. Transparent background, no floor, no external glow, no coins, no particles, no text, no shadow, no border, no other objects.",
+      "seed": 2612309,
+      "no_background": true
+    }
+  },
+  "animation": "animate-with-text-v3",
+  "rows": [
+    {
+      "state": "hinge",
+      "first": "padded closed",
+      "last": "openReference frame 10",
+      "request": {
+        "action": "Only the curved lid of this pixel-art treasure chest hinges up from closed to fully open. A single continuous slow, even hinge turn around the fixed back edge. Show many intermediate angles including quarter-open and halfway. The heavy base, feet, wooden planks, gold bands and camera are perfectly still. Inside is an inviting warm gold light shining on gold coins. The turquoise clasp moves with the lid. No particles, no text, no moving objects, no bouncing, no squash or zoom. Keep the same crisp pixel art.",
+        "frame_count": 16,
+        "seed": 2612331,
+        "no_background": true,
+        "enhance_prompt": false
+      }
+    }
+  ],
+  "openReference": {
+    "state": "open",
+    "first": "padded closed",
+    "last": "generated",
+    "request": {
+      "action": "A beautiful game loot chest opens ONCE. The solid base, feet, clasp and lower boards are anchored completely stationary to the ground. The curved wooden lid flips up and back on its rear hinge, revealing the luminous golden interior filled with gold coins and a few glistening turquoise gems. A brief burst of pixel sparkles. Final pose is OPEN with lid raised and gold visible, holds still. Locked camera. Same wooden chest, same angle, no zoom.",
+      "frame_count": 10,
+      "seed": 2612309,
+      "no_background": true,
+      "enhance_prompt": false
+    }
+  },
+  "groundCoins": {
+    "provider": "PixelLab",
+    "file": "web/assets/ui/dream-coins.webp",
+    "sha256": "71457120a636538302acfd29555cd1838d385c4ab19ac407d7f0701bea96dd31",
+    "job": "generate-image-v2",
+    "format": "lossless WebP",
+    "cell": [
+      64,
+      48
+    ],
+    "columns": 2,
+    "choices": [
+      12,
+      8
+    ],
+    "request": {
+      "image_size": {
+        "width": 64,
+        "height": 48
+      },
+      "description": "Original small ground pickup sprite for a crisp 16 bit pixel game. A very small loose cluster of four plain flat round gold coins on the ground: a tiny short stack of two at back left, two single coins lying flat to the right and front offset, spaced just apart. Viewed from above at a shallow 3/4 RPG angle, coins are wide flat ellipses. Honey gold, amber and soft pale yellow, narrow dark plum pixel outline, deep brown bottom rims, upper left lighting, limited palette, bold readable clean chunky pixel shapes. No sparkles, no stars, no glow or text, no currency symbol, no floor, transparent background. Centered with small margin.",
+      "seed": 2612317,
+      "no_background": true
+    }
+  }
+}
