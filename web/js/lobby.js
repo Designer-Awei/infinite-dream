@@ -1,3 +1,4 @@
+import { islandRockDepth, islandRockColor } from "./islandrock.mjs";
 import { lobbySheet as lbSheet } from "./assets.js";
 import { attachRoster } from "./roster.js";
 import { idleSeq } from "./hero-idle.js";
@@ -25,6 +26,7 @@ import { dailyOf, checkedToday, streakNow } from "./daily.js";
 import { showMsg, btn, toast, clear, showNet, showHelp, showUnlock, uiRoot } from "./ui.js";
 import { open as available, condition, current, stage, used, trialAvailable, trialProgress, nextTrial } from "./campaign.js";
 import { mountChest, launchStage, showScene, showTrialReceipt } from "./storyui.js";
+import { mountWelfare } from "./welfareui.js";
 import { app, playMode, mapUnlocked } from "./main.js";
 import { worldPreview, worldExplored, loadWorldSave, MATS } from "./world.js";
 import { showPets } from "./petui.js";
@@ -38,6 +40,46 @@ import { stashExchange, readySlots, warehouseSpace } from './petsave.js';
 const q = (s, r) => r.querySelector(s);
 let entered = false; // full entrance animation only the first time per session
 
+// The original 图鉴/玩法 emoji are kept as the platform draws them, but
+// crop the actual ink instead of centering the font's asymmetric advance/line
+// box. Two tiny glyphs are rasterized once, then reused for every lobby.
+const topEmojiCache = new Map();
+function centerTopEmoji(slot) {
+  const glyph = slot.textContent;
+  if (!topEmojiCache.has(glyph)) {
+    const source = document.createElement("canvas");
+    source.width = source.height = 192;
+    const g = source.getContext("2d", {willReadFrequently:true});
+    if (!g) return;
+    g.font = '96px "Cubic", sans-serif';
+    g.textAlign = "center";
+    g.textBaseline = "middle";
+    g.fillStyle = "#fff";
+    g.fillText(glyph,96,96);
+    const pixels = g.getImageData(0,0,192,192).data;
+    let left=192,top=192,right=-1,bottom=-1;
+    for (let y=0;y<192;y++) for(let x=0;x<192;x++) {
+      if(pixels[(y*192+x)*4+3] < 12) continue;
+      left=Math.min(left,x);right=Math.max(right,x);
+      top=Math.min(top,y);bottom=Math.max(bottom,y);
+    }
+    if (right<left || bottom<top) return;
+    const w=right-left+1,h=bottom-top+1;
+    // Crop and preserve native aspect/colour, adding symmetric transparent
+    // padding to make the visible ink centred inside the square slot.
+    const dest=document.createElement("canvas");
+    const size=Math.max(w,h)+4;
+    dest.width=dest.height=size;
+    dest.getContext("2d").drawImage(source,left,top,w,h,(size-w)/2,(size-h)/2,w,h);
+    topEmojiCache.set(glyph,dest.toDataURL());
+  }
+  const img=document.createElement("img");
+  img.src=topEmojiCache.get(glyph);
+  img.alt="";
+  img.className="tb-glyph";
+  slot.replaceWith(img);
+}
+
 // ------------------------------------------------------------------ the island the hero stands on (pixel art)
 function islandCanvas(elemColor) {
   const W = 220, H = 92, c = document.createElement("canvas");
@@ -45,16 +87,27 @@ function islandCanvas(elemColor) {
   c.height = H;
   const g = c.getContext("2d");
   const cx = W / 2, top = 26, rx = 92, ry = 26, depth = 22;
-  // dirt front face
-  for (let y = 0; y < depth; y++) {
-    const k = y / depth;
-    g.fillStyle = y < 3 ? "#7a4f2c" : k < 0.5 ? "#a8713e" : "#8a5a30";
-    const w = Math.sqrt(1 - Math.min(1, (0.05 * y) ** 2)) * rx * (1 - k * 0.12);
-    g.fillRect(Math.round(cx - w), top + ry - 2 + y, Math.round(w * 2), 1);
+  // Uneven solid rock below the exact grass front contour. It keeps the
+  // same top/foot anchors and canvas bounds but has a thicker tapered centre.
+  const soilTop = [], soilBottom = [];
+  for (let x = -rx; x <= rx; x++) {
+    const curve = Math.sqrt(Math.max(0, 1 - (x / rx) ** 2));
+    const front = top + Math.floor(curve * ry);
+    const thickness = islandRockDepth(x / rx, depth + 10);
+    const bottom = front + thickness;
+    soilTop[x + rx] = front;
+    soilBottom[x + rx] = bottom;
+    let start=0,color=islandRockColor(x/rx,0,thickness);
+    for(let y=1;y<=thickness+1;y++){
+      const next=y<=thickness?islandRockColor(x/rx,y,thickness):null;
+      if(next!==color){g.fillStyle=color;g.fillRect(cx+x,front+start,1,y-start);start=y;color=next;}
+    }
   }
-  for (let i = 0; i < 26; i++) {
-    g.fillStyle = i % 3 ? "#6a4224" : "#c08a50";
-    g.fillRect(Math.round(cx - 80 + Math.random() * 160), Math.round(top + ry + 2 + Math.random() * (depth - 6)), 3, 2);
+  // A few substantial stone chips on the plane surfaces. No noise or
+  // detached speckles below the rock; each stays completely inside it.
+  for (const [x,y,w,h,color] of [[-61,.42,7,2,"#805230"],[-44,.63,9,2,"#805230"],[-18,.38,7,2,"#b07b47"],[14,.54,8,2,"#60412a"],[44,.39,8,2,"#b07b47"]]) {
+    const i=x+rx,lo=Math.max(...soilTop.slice(i,i+w))+2,hi=Math.min(...soilBottom.slice(i,i+w))-h+1;
+    if(hi>=lo){g.fillStyle=color;g.fillRect(cx+x,Math.round(lo+(hi-lo)*y),w,h);}
   }
   // grass top: checker ellipse
   for (let y = -ry; y <= ry; y++) {
@@ -162,7 +215,13 @@ export function showLobby() {
     }
   };
   refreshPartner();
+  mountWelfare(s,r=>{
+    s.querySelector(".tok").textContent=load().tokens;
+    s._chestClaimed?.({loot:r.kind==="egg"?{ur:r.qty}:{}});
+    refreshPartner();
+  });
   wireCurrency(s);
+  s.querySelectorAll(".topbar .tb-ico > span").forEach(centerTopEmoji);
   const fs = q(".fs-btn", s);
   if (window.Capacitor || !document.documentElement.requestFullscreen) fs.remove();
   else fs.onclick = async () => {
@@ -531,6 +590,18 @@ function renderHero(s, id, swap) {
   const m = load(), c = CHARS[id], open = m.chars.includes(id), e = ELEM[c.elem];
   s.style.setProperty("--ec", e.color);
   s.style.setProperty("--eg", e.glow);
+  // Native 256px lobby atlas union over all 32 animation frames. These
+  // actual alpha limits (plus the static pose) reserve only visible art;
+  // a padded square otherwise wastes scarce horizontal room at 3:2.
+  const bounds={deepseek:[13,242,250,394],gpt:[4,249,246,449],glm:[15,240,250,395],
+    grok:[23,230,250,351],claude:[23,233,250,365],doubao:[49,213,250,235],qwen:[29,226,242,302]}[id];
+  if(bounds){
+    const [l,r,foot,staticWidth]=bounds;
+    s.style.setProperty("--lb-actor-left",Math.max((128-l)/256*1.049,staticWidth/880));
+    s.style.setProperty("--lb-actor-right",Math.max((r-128)/256*1.049,staticWidth/880));
+    s.style.setProperty("--lb-actor-foot",Math.max(0,(256-foot)/256*1.049-.024));
+  }
+
   const hero = q(".lb-hero", s), img = q("img", hero);
   const apply = () => {
     // retry once with a cache-buster if the image fails (e.g. the file host was swapped by a hot update)
@@ -1171,18 +1242,17 @@ const pct = (x) => (x * 100 >= 1 ? (x * 100).toFixed(1).replace(/\.0$/, "") : (x
 
 function showPool() {
   const m = load();
-  const md = el("div", "modal pool-modal");
+  const md = el("div", "modal pool-modal bg-close");
   const groups = ["SSR", "SR", "R", "N"].map((r) => {
     const items = GACHA.pool.filter((p) => p.r === r);
     return `<div class="pl-g"><div class="pl-gh o1"><span class="pl-r ${r}">${r}</span>品质总概率 <b>${pct(GACHA.rates[r])}</b><small>· 每张 ${pct(GACHA.rates[r] / items.length)}</small></div>
       <div class="vgrid">${items.map((it) => { const lv = m.talents[it.id] || 0; return vcard(it, { dim: !lv, sub: lv ? lvText(it, lv) : it.max > 1 ? `上限 Lv${it.max}` : "未拥有", rate: pct(itemRate(it)) }); }).join("")}</div></div>`;
   }).join("");
-  md.innerHTML = `<div class="panel pool-panel"><div class="pl-head"><h2 class="outline">卡池预览</h2><button class="btn gray small x-btn">×</button></div>
+  md.innerHTML = `<div class="panel pool-panel"><div class="pl-head"><h2 class="outline">卡池预览</h2></div>
     <div class="pl-rule o1">单抽 ${GACHA.cost1}<i class="cur gem"></i> · 十连 ${GACHA.cost10}<i class="cur gem"></i> 必出 SR 及以上 · ${GACHA.pity} 抽内必出 SSR · 满级重复返还晶石（N ${GACHA.refund.N} / R ${GACHA.refund.R} / SR ${GACHA.refund.SR} / SSR ${GACHA.refund.SSR}）</div>
     <div class="pl-list">${groups}</div></div>`;
   uiRoot().appendChild(md);
   const close = () => md.remove();
-  q(".x-btn", md).onclick = close;
   md.onclick = (e) => e.target === md && close();
   md.querySelectorAll(".vc").forEach((d) => (d.onclick = () => (sfx("card"), showItemPreview(GACHA.pool.find((p) => p.id === d.dataset.id)))));
 }
@@ -1590,7 +1660,7 @@ function pullSequence(screen, res) {
 <ellipse cx="-18" cy="-28" rx="9.3" ry="6.6" transform="rotate(-28 -18 -28)" fill="#fff" fill-opacity=".98"/>
 <ellipse cx="-30" cy="-16" rx="4" ry="3.8" fill="#fff" fill-opacity=".95"/>
 <path d="M-45-1 Q0 18 45-1" fill="none" stroke="#fff" stroke-width="2.8" stroke-linecap="round"/>
-</svg></div><div class="pv-hint outline">点击打开</div></div><div class="pv-cards"></div><div class="pv-foot"></div><button class="btn gray small pv-skip">跳过 ▶▶</button>`;
+</svg></div><div class="pv-hint outline">点击打开</div></div><div class="pv-result"><div class="pv-cards"></div><div class="pv-foot"></div></div><button class="btn gray small pv-skip">跳过 ▶▶</button>`;
     uiRoot().appendChild(ov);
     screen.__pullCover = { node: ov, at: performance.now() };
     const fx = particles(q(".pv-fx", ov));
@@ -1641,6 +1711,14 @@ function pullSequence(screen, res) {
       wrap.appendChild(d);
       return d;
     });
+    // Reserve the actual summary layout before cards animate.
+    const foot = q(".pv-foot", ov);
+    const m = load();
+    const refund = res.reduce((a, r) => a + r.refund, 0);
+    foot.innerHTML = `<div class="o1 pv-sum">${res.length} 抽 · 最高 <b style="color:${RCOL[best]}">${best}</b>${refund ? ` · 返还 ${refund}<i class="cur gem"></i>` : ""} · 剩余 ${m.tokens}<i class="cur gem"></i></div>`;
+    const again = btn(res.length > 1 ? `再来十连 ${GACHA.cost10}<i class="cur gem"></i>` : `再来一抽 ${GACHA.cost1}<i class="cur gem"></i>`, "pink", () => finish(res.length));
+    const ok = btn("收下", "", () => finish(0));
+    foot.append(ok, again);
     await sleep(skip ? 0 : 450 + res.length * 40);
     // flip: commons quick, rares slow with a burst
     for (let i = 0; i < cards.length; i++) {
@@ -1659,14 +1737,7 @@ function pullSequence(screen, res) {
         }
       }
     }
-    // 5. summary
-    const foot = q(".pv-foot", ov);
-    const m = load();
-    const refund = res.reduce((a, r) => a + r.refund, 0);
-    foot.innerHTML = `<div class="o1 pv-sum">${res.length} 抽 · 最高 <b style="color:${RCOL[best]}">${best}</b>${refund ? ` · 返还 ${refund}<i class="cur gem"></i>` : ""} · 剩余 ${m.tokens}<i class="cur gem"></i></div>`;
-    const again = btn(res.length > 1 ? `再来十连 ${GACHA.cost10}<i class="cur gem"></i>` : `再来一抽 ${GACHA.cost1}<i class="cur gem"></i>`, "pink", () => finish(res.length));
-    const ok = btn("收下", "", () => finish(0));
-    foot.append(ok, again);
+    // 5. Show the reserved summary without moving the cards.
     q(".pv-skip", ov).remove();
     foot.classList.add("show");
     let done = false;
